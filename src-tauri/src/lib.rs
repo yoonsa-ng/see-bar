@@ -5,6 +5,7 @@ mod commands;
 pub mod db;
 pub mod error;
 mod hello;
+mod logo;
 pub mod plans;
 mod providers;
 mod refresh;
@@ -95,6 +96,7 @@ pub fn run() {
             commands::add_key,
             commands::rename_key,
             commands::remove_key,
+            commands::set_website,
             commands::vault_location,
             commands::get_panel,
             commands::save_settings,

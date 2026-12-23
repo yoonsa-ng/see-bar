@@ -19,7 +19,10 @@ pub struct KeyRow {
     pub last4: String,
     pub kind: String,
     pub validated: bool,
+    /// Other APIs: the website or API address the user gave.
     pub custom_base_url: Option<String>,
+    /// Other APIs: that website's logo, as a `data:` URI.
+    pub logo: Option<String>,
     pub sort_order: i64,
     pub created_at: String,
     /// Has a live usage adapter (and, for OpenAI/Anthropic, an admin key).
@@ -55,7 +58,8 @@ const SELECT: &str = "
            k.sort_order, k.created_at, k.last_checked_at, k.last_status,
            (SELECT a.last4 FROM keys a WHERE a.parent_key_id = k.id AND a.kind = 'admin' LIMIT 1),
            k.budget, k.low_balance_threshold, k.wrap_version,
-           (SELECT a.wrap_version FROM keys a WHERE a.parent_key_id = k.id AND a.kind = 'admin' LIMIT 1)
+           (SELECT a.wrap_version FROM keys a WHERE a.parent_key_id = k.id AND a.kind = 'admin' LIMIT 1),
+           k.logo
     FROM keys k JOIN providers p ON p.id = k.provider_id";
 
 fn row(r: &Row) -> rusqlite::Result<KeyRow> {
@@ -69,6 +73,7 @@ fn row(r: &Row) -> rusqlite::Result<KeyRow> {
         kind: r.get(6)?,
         validated: r.get(7)?,
         custom_base_url: r.get(8)?,
+        logo: r.get(18)?,
         sort_order: r.get(9)?,
         created_at: r.get(10)?,
         tracked: false,
@@ -228,6 +233,32 @@ pub fn set_threshold(conn: &Connection, id: i64, threshold: Option<f64>) -> AppR
     get(conn, id)
 }
 
+/// An optional website, with `https://` filled in when it was left out.
+fn check_website(input: Option<String>) -> AppResult<Option<String>> {
+    let Some(s) = clean(input) else { return Ok(None) };
+    let url = crate::logo::website(&s).ok_or_else(|| AppError::Invalid("Enter a website such as example.com.".into()))?;
+    Ok(Some(if s.contains("://") { s } else { url.as_str().trim_end_matches('/').to_owned() }))
+}
+
+/// Changes another API's website; the old site's logo goes with it.
+pub fn set_website(conn: &Connection, id: i64, website: Option<String>) -> AppResult<KeyRow> {
+    let website = check_website(website)?;
+    let n = conn.execute(
+        "UPDATE keys SET custom_base_url = ?1, logo = NULL WHERE id = ?2 AND provider_id = ?3",
+        params![website, id, catalog::CUSTOM],
+    )?;
+    if n == 0 {
+        return Err(AppError::NotFound);
+    }
+    get(conn, id)
+}
+
+/// Keeps a logo found for `website`, unless the website changed meanwhile.
+pub fn set_logo(conn: &Connection, id: i64, website: &str, logo: &str) -> AppResult<()> {
+    conn.execute("UPDATE keys SET logo = ?1 WHERE id = ?2 AND custom_base_url = ?3", params![logo, id, website])?;
+    Ok(())
+}
+
 /// Saves the user's manual row order. `ids` lists every row.
 pub fn reorder(conn: &Connection, ids: &[i64]) -> AppResult<()> {
     let tx = conn.unchecked_transaction()?;
@@ -257,14 +288,9 @@ pub fn insert(conn: &Connection, new: NewKey) -> AppResult<KeyRow> {
 
     let is_custom = new.provider_id == catalog::CUSTOM;
     let custom_name = if is_custom { clean(new.custom_name) } else { None };
-    let custom_base_url = if is_custom { clean(new.custom_base_url) } else { None };
+    let custom_base_url = if is_custom { check_website(new.custom_base_url)? } else { None };
     if is_custom && custom_name.is_none() {
-        return Err(AppError::Invalid("Name the custom provider.".into()));
-    }
-    if let Some(url) = &custom_base_url {
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
-            return Err(AppError::Invalid("Base URL must start with https:// or http://".into()));
-        }
+        return Err(AppError::Invalid("Give the API a name.".into()));
     }
 
     let ciphertext = dpapi::encrypt(&new.secret)?;
@@ -521,5 +547,30 @@ mod tests {
         set_bound(&conn, admin, false, &m).unwrap();
         assert_eq!(decrypt(&conn, admin).unwrap().expose(), "sk-admin-FAKEFAKE0022");
         assert_eq!(get(&conn, id).unwrap().admin_bound, Some(false));
+    }
+
+    #[test]
+    fn a_website_and_its_logo() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(&dir.path().join("v.db")).unwrap();
+        let mut k = new_key("custom", "FAKE", "FAKEFAKE-0081");
+        k.custom_name = Some("Stripe".into());
+        k.custom_base_url = Some(" stripe.com ".into());
+        let row = insert(&conn, k).unwrap();
+        assert_eq!(row.custom_base_url.as_deref(), Some("https://stripe.com"));
+        set_logo(&conn, row.id, "https://stripe.com", "data:image/png;base64,AA").unwrap();
+        assert!(get(&conn, row.id).unwrap().logo.is_some());
+
+        // A new website drops the old logo, and a late answer can't restore it.
+        let row = set_website(&conn, row.id, Some("resend.com".into())).unwrap();
+        assert!(row.logo.is_none());
+        set_logo(&conn, row.id, "https://stripe.com", "data:image/png;base64,AA").unwrap();
+        assert!(get(&conn, row.id).unwrap().logo.is_none());
+        assert!(set_website(&conn, row.id, Some("not a site".into())).is_err());
+        assert!(set_website(&conn, row.id, None).unwrap().custom_base_url.is_none());
+
+        // Catalog providers keep their bundled logo.
+        let ds = insert(&conn, new_key("deepseek", "FAKE", "sk-FAKEFAKE-0082")).unwrap();
+        assert!(set_website(&conn, ds.id, Some("stripe.com".into())).is_err());
     }
 }

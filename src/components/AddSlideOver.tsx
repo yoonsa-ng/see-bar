@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { errorText, ipc, type KeyRow, type PlanTool, type Provider } from "../lib/ipc";
-import { adminKeyName, classNote, usesBudget } from "../lib/format";
+import { adminKeyName, OTHER, providerNote, usesBudget } from "../lib/format";
 import { ClaudePlanConnect } from "./ClaudePlan";
 import { PLAN_TOOLS, PlanConnect } from "./PlanRows";
 import { ProviderMark } from "./ProviderMark";
@@ -13,6 +13,8 @@ interface Props {
 
 /** Which key to paste, where a service has more than one kind. */
 const keyHint: Record<string, string> = {
+  cloudflare:
+    "Any API token works, but not the Global API Key. To see figures, give the token Billing Read (spend) or AI Gateway Read (AI credits). A DNS or zone token is just kept safe here.",
   "opencode-go": "Use the API key you use for OpenCode Go. It needs an active Go plan.",
   minimax: "Use your M Plan (or Token Plan) API key. A pay-as-you-go key has no plan limits.",
 };
@@ -48,13 +50,36 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q ? providers.filter((p) => p.displayName.toLowerCase().includes(q) || p.id.includes(q)) : providers;
+    const known = providers.filter((p) => p.id !== OTHER);
+    return q ? known.filter((p) => p.displayName.toLowerCase().includes(q) || p.id.includes(q)) : known;
   }, [providers, query]);
 
   const q = query.trim().toLowerCase();
   const showPlan = "claude plan pro max subscription anthropic".includes(q);
   const tools = PLAN_TOOLS.filter((t) => t.search.includes(q));
-  const isCustom = provider?.id === "custom";
+  const isCustom = provider?.id === OTHER;
+  const other = providers.find((p) => p.id === OTHER);
+  // "stripe.com" is a website and a name; "Stripe" is only a name.
+  function addOther() {
+    const typed = query.trim();
+    const site = /^\S+\.\S+$/.test(typed);
+    const host = typed.replace(/^\w+:\/\//, "").split("/")[0].split(".");
+    const name = site ? host[host.length - 2] ?? typed : typed;
+    setCustomName(name && name[0].toUpperCase() + name.slice(1));
+    setCustomBaseUrl(site ? typed : "");
+    setProvider(other ?? null);
+  }
+  const otherItem = other && (
+    <li>
+      <button className="catalog-item" onClick={addOther}>
+        <span className="mark logo plus" aria-hidden="true">+</span>
+        <span>
+          <span className="provider">{query.trim() ? `Add “${query.trim()}”` : other.displayName}</span>
+          <span className="hint">{providerNote(OTHER, other.class)}</span>
+        </span>
+      </button>
+    </li>
+  );
   const needsAdmin = provider?.needsAdminKey ?? false;
   // Checked live on save: gateways with their own key, admin providers only
   // when an admin key is given.
@@ -113,11 +138,12 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
           <input
             ref={searchRef}
             className="search"
-            placeholder="Search providers"
+            placeholder="Search, or type any website"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
           <ul className="catalog">
+            {!q && otherItem}
             {showPlan && (
               <li>
                 <button className="catalog-item" onClick={() => setPlan("claude")}>
@@ -146,36 +172,36 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
                   <ProviderMark id={p.id} name={p.displayName} size={28} />
                   <span>
                     <span className="provider">{p.displayName}</span>
-                    <span className="hint">{classNote[p.class]}</span>
+                    <span className="hint">{providerNote(p.id, p.class)}</span>
                   </span>
                 </button>
               </li>
             ))}
-            {matches.length === 0 && !showPlan && tools.length === 0 && <li className="hint pad">No match — use “Custom provider”.</li>}
+            {q && otherItem}
           </ul>
         </div>
       ) : (
         <form className="so-body form" onSubmit={save} autoComplete="off">
           <div className="chosen">
-            <ProviderMark id={provider.id} name={provider.displayName} />
+            <ProviderMark id={provider.id} name={(isCustom && customName.trim()) || provider.displayName} />
             <div>
-              <div className="provider">{provider.displayName}</div>
-              <div className="hint">{classNote[provider.class]}</div>
+              <div className="provider">{(isCustom && customName.trim()) || provider.displayName}</div>
+              <div className="hint">{providerNote(provider.id, provider.class)}</div>
             </div>
           </div>
 
           {isCustom && (
             <>
               <label>
-                Provider name
-                <input value={customName} onChange={(e) => setCustomName(e.target.value)} placeholder="e.g. Venice" />
+                Name
+                <input value={customName} onChange={(e) => setCustomName(e.target.value)} placeholder="e.g. Stripe" />
               </label>
               <label>
-                Base URL <span className="hint">(optional)</span>
+                Website <span className="hint">Optional. See Bar visits it for the logo, without your key.</span>
                 <input
                   value={customBaseUrl}
                   onChange={(e) => setCustomBaseUrl(e.target.value)}
-                  placeholder="https://…"
+                  placeholder="e.g. stripe.com"
                   spellCheck={false}
                 />
               </label>
@@ -260,15 +286,17 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
             </div>
           )}
 
-          <button className="btn primary" type="submit" disabled={busy || !secret || !label.trim()}>
+          <button className="btn primary" type="submit" disabled={busy || !secret || !label.trim() || (isCustom && !customName.trim())}>
             {busy ? (willCheck ? `Checking with ${provider.displayName}…` : "Encrypting…") : willCheck ? "Check and save" : "Save to vault"}
           </button>
           <p className="hint">
             {willCheck
-              ? `One call to ${provider.displayName} confirms the ${needsAdmin ? "admin key and reads this month's costs" : provider.class === "P" ? "key and reads its limits" : "key and reads its balance"}. Then it's encrypted with Windows DPAPI; only the last 4 characters are shown.`
+              ? `${provider.id === "cloudflare" ? "A few calls" : "One call"} to ${provider.displayName} ${provider.id === "cloudflare" ? "confirm" : "confirms"} the ${needsAdmin ? "admin key and reads this month's costs" : provider.class === "P" ? "key and reads its limits" : provider.id === "cloudflare" ? "token and read what it may see" : "key and reads its balance"}. Then it's encrypted with Windows DPAPI; only the last 4 characters are shown.`
               : needsAdmin
                 ? "Encrypted with Windows DPAPI before it touches disk. Without an admin key the row has no live figures; you can enter a balance by hand."
-                : "Encrypted with Windows DPAPI before it touches disk. This provider has no billing API: enter balances by hand in the key's detail view."}
+                : isCustom
+                  ? "Encrypted with Windows DPAPI before it touches disk. The key isn't sent anywhere. If the API has a balance, you can type it in later."
+                  : "Encrypted with Windows DPAPI before it touches disk. This provider has no billing API: enter balances by hand in the key's detail view."}
           </p>
         </form>
       )}

@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { errorText, ipc, type KeyRow as Row, type Spend, type UsageSummary } from "../lib/ipc";
-import { addedOn, ago, classNote, CREDITS, mask, money, openCodeId, usesAdminKey, utcDay } from "../lib/format";
+import { addedOn, ago, CREDITS, mask, money, openCodeId, OTHER, providerNote, usesAdminKey, usesBudget, utcDay } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
 import { CopyIcon } from "./Icons";
 import { Limits, SpendFigures, totals, windowLabel } from "./PlanRows";
-import { AdminKey, AlertThreshold, HelloSwitch, ManualBalance, Sparkline } from "./KeyExtras";
+import { AdminKey, AlertThreshold, Budget, HelloSwitch, ManualBalance, Sparkline, Website } from "./KeyExtras";
 
 /** Copy feedback for this row: seconds until the clipboard clears, or "never". */
 export type CopyState = { clearsIn: number | "never" } | null;
@@ -31,6 +31,7 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
   const mine = openCode?.filter((s) => s.provider === openCodeId(row.providerId)) ?? [];
   const via = mine.length > 0 ? totals(mine) : null;
   const isPlan = row.providerClass === "P";
+  const noFigures = isPlan || !!(row.usage && isEmpty(row.usage));
   const [editing, setEditing] = useState(false);
   const [label, setLabel] = useState(row.label);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -112,11 +113,11 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
       <div className="row-line">
         {dragHandle}
         <button className="row-main" onClick={onToggle} aria-expanded={expanded}>
-          <ProviderMark id={row.providerId} name={row.providerName} />
+          <ProviderMark id={row.providerId} name={row.providerName} image={row.logo} />
           <span className="row-text">
             <span className="row-top">
               <span className="provider">{row.providerName}</span>
-              {!row.validated && <span className="dot warn" title="Not validated with the provider yet" />}
+              {row.tracked && !row.validated && <span className="dot warn" title="Not validated with the provider yet" />}
             </span>
             <span className="label">{row.label}</span>
             {copy ? (
@@ -198,7 +199,7 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
             ) : (
               <>
                 <dt>Tracking</dt>
-                <dd>{classNote[row.providerClass] ?? row.providerClass}</dd>
+                <dd>{row.providerId === OTHER ? "None — enter a balance below if it has one" : providerNote(row.providerId, row.providerClass)}</dd>
               </>
             )}
             {via && (
@@ -218,19 +219,15 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
             {usesAdminKey(row.providerId) ? (
               <AdminKey row={row} onChanged={onChanged} />
             ) : null}
+            {(usesBudget(row.providerId) || row.usage?.leftKind === "budget") && <Budget row={row} onChanged={onChanged} />}
             {!row.tracked && <ManualBalance row={row} onChanged={onChanged} />}
-            {(row.usage || row.tracked) && !isPlan && <AlertThreshold row={row} onChanged={onChanged} />}
-            {row.customBaseUrl && (
-              <>
-                <dt>Base URL</dt>
-                <dd className="mono wrap">{row.customBaseUrl}</dd>
-              </>
-            )}
+            {(row.usage || row.tracked) && !noFigures && <AlertThreshold row={row} onChanged={onChanged} />}
+            {row.providerId === OTHER && <Website row={row} onChanged={onChanged} />}
             <dt>Added</dt>
             <dd>{addedOn(row.createdAt)}</dd>
           </dl>
 
-          {row.usage && !isPlan && <Sparkline row={row} />}
+          {row.usage && !noFigures && <Sparkline row={row} />}
 
           {error && <p className="error" role="alert">{error}</p>}
 
@@ -253,6 +250,9 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
   );
 }
 
+/** Checked, but this key may not read any figures (a Cloudflare DNS token). */
+const isEmpty = (u: UsageSummary) => u.leftKind === "none" && u.limits.length === 0 && u.week === null && u.month === null && u.today === null;
+
 function leftTitle(u: UsageSummary): string {
   if (u.leftKind === "limit" && u.currency === CREDITS)
     return `Credits left of ${money(u.limit, u.currency)} this billing period`;
@@ -261,7 +261,7 @@ function leftTitle(u: UsageSummary): string {
   if (u.leftKind === "budget")
     return u.budget === null
       ? "Set a monthly budget to see what's left"
-      : `${money(u.spent, u.currency)} spent of a ${money(u.budget, u.currency)} monthly budget (organization-wide)`;
+      : `${money(u.spent, u.currency)} spent of a ${money(u.budget, u.currency)} monthly budget (${u.orgWide ? "the whole account" : "this key"})`;
   return u.source === "manual" ? "Balance you entered" : "Account balance";
 }
 
@@ -295,9 +295,11 @@ function leftValue(u: UsageSummary): string {
 function Figures({ row, via }: { row: Row; via: { days7: number; days30: number } | null }) {
   const u = row.usage;
   if (u && u.limits.length > 0) return <Limits limits={u.limits} stale={row.lastError !== null} />;
-  if (row.providerClass === "P") return null;
+  if (row.providerClass === "P" || (u && isEmpty(u))) return null;
   // No billing API and no balance entered: OpenCode's estimate beats a dash.
   if (!row.tracked && !u && via) return <SpendFigures {...via} title="Estimated by OpenCode, for what you did in it on this PC" />;
+  // Most other APIs have no balance to show; one appears once it is entered.
+  if (!row.tracked && !u && row.providerId === OTHER) return null;
   if (!row.tracked && !u) {
     return (
       <span className="figures" title="No live figures — enter a balance in the detail view">
@@ -369,7 +371,13 @@ function UsageDetail({ row, refreshing, onRefresh }: { row: Row; refreshing: boo
           ))}
         </>
       )}
-      {u && u.limits.length === 0 && (
+      {u && isEmpty(u) && (
+        <>
+          <dt>Usage</dt>
+          <dd className="sub">{u.note ?? "Nothing to show for this key."}</dd>
+        </>
+      )}
+      {u && u.limits.length === 0 && !isEmpty(u) && (
         <>
           <dt>{u.leftKind === "limit" && c !== CREDITS ? "Cap left" : u.leftKind === "budget" ? "Spent" : "Left"}</dt>
           <dd>
@@ -393,7 +401,7 @@ function UsageDetail({ row, refreshing, onRefresh }: { row: Row; refreshing: boo
                     ? ` of ${money(u.limit, c)}${u.limitReset ? `, resets ${u.limitReset}` : ", never resets"}`
                     : u.source === "manual"
                       ? " entered by you"
-                      : " account balance"}
+                      : row.providerId === "cloudflare" ? " AI credits" : " account balance"}
                 </span>
               </>
             )}
@@ -438,7 +446,7 @@ function UsageDetail({ row, refreshing, onRefresh }: { row: Row; refreshing: boo
               <dt>Today / month</dt>
               <dd>
                 {money(u.today, c)} / {money(u.month, c)}
-                {u.orgWide && <span className="sub"> · whole organization</span>}
+                {u.orgWide && <span className="sub"> · whole {row.providerId === "cloudflare" ? "account" : "organization"}</span>}
               </dd>
             </>
           )}
@@ -456,7 +464,7 @@ function UsageDetail({ row, refreshing, onRefresh }: { row: Row; refreshing: boo
           )}
         </>
       )}
-      <dt>Updated</dt>
+      <dt>{u && isEmpty(u) ? "Checked" : "Updated"}</dt>
       <dd>
         <span className="revealed">
           <span>{refreshing ? "updating…" : ago(u?.asOf ?? null)}</span>

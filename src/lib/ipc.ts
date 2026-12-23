@@ -60,7 +60,9 @@ export interface KeyRow {
   last4: string;
   kind: "inference" | "admin";
   validated: boolean;
+  /** Other APIs: the website the user gave, and its logo as a data: URI. */
   customBaseUrl: string | null;
+  logo: string | null;
   sortOrder: number;
   createdAt: string;
   tracked: boolean;
@@ -150,6 +152,8 @@ export const ipc = {
   listKeys: () => invoke<KeyRow[]>("list_keys"),
   addKey: (k: NewKeyInput) => invoke<AddOutcome>("add_key", { ...k }),
   renameKey: (id: number, label: string) => invoke<KeyRow>("rename_key", { id, label }),
+  /** Changes another API's website and looks up its logo (null logo = none found). */
+  setWebsite: (id: number, website: string | null) => invoke<KeyRow>("set_website", { id, website }),
   removeKey: (id: number) => invoke<void>("remove_key", { id }),
   vaultLocation: () => invoke<string>("vault_location"),
   getPanel: () => invoke<PanelState>("get_panel"),

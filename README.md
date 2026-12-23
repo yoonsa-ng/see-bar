@@ -18,7 +18,8 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
 - **Shows what is left.** Each API key gets a row with its balance or limit and its use over the last 7 days.
 - **Shows your plan limits.** Claude (Pro / Max), Antigravity, Codex and GitHub Copilot rows show how much is used and
   when it resets. No key needed.
-- **Keeps your keys.** Keys are encrypted on your PC. Copying or revealing one asks for Windows Hello.
+- **Keeps your keys.** Keys are encrypted on your PC. Copying or revealing one asks for Windows Hello. It takes any
+  API key, not only AI ones: add a website and the row gets its logo.
 - **Stays out of the way.** It reserves its own strip, so maximized windows stop beside it. It can also fold into a thin
   tab, or hide in the tray.
 - **Warns you.** Set a low-balance threshold per key: the row turns amber and you get one notification.
@@ -37,7 +38,9 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
 | OpenRouter, AI/ML API | Balance or limit, and use | The API key |
 | DeepSeek, ElevenLabs | Balance; use is worked out from its changes | The API key |
 | OpenAI, Anthropic, xAI | Your organization's spend | A separate admin key |
-| Gemini, Mistral, Groq, Together, Fireworks, Perplexity, Cohere, Meta, custom | A balance you type in | Nothing: they have no billing API for keys |
+| Cloudflare | Usage charges, or AI Gateway credits | An API token with Billing Read or AI Gateway Read. Other tokens, such as DNS ones, are checked and kept |
+| Gemini, Mistral, Groq, Together, Fireworks, Perplexity, Cohere, Meta | A balance you type in | Nothing: they have no billing API for keys |
+| Any other API | Its website's logo, and a balance if you type one in | The key; the website is optional |
 
 **How the plan rows work**
 
@@ -55,7 +58,8 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
 - Keys are encrypted with Windows DPAPI, tied to your Windows account. You can also bind a key to Windows Hello, so it
   can't be decrypted without your face, fingerprint or PIN.
 - There is no account, no cloud and no telemetry. Each key is sent only to the provider it belongs to, to read its
-  usage.
+  usage. Keys under "Any other API" are never sent anywhere.
+- If you give an API a website, See Bar visits that site for its logo, without your key, and keeps the logo on your PC.
 - A copied key is kept out of clipboard history and cleared after 30 seconds (you can change that).
 - Once saved, a key never goes back to the interface unless you choose to reveal it.
 - To move to another PC, export an encrypted file protected by a passphrase.

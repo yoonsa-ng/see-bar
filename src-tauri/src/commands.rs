@@ -11,7 +11,7 @@ use crate::vault::bound::{self, Master};
 use crate::vault::{SecretKey, ngc};
 use rusqlite::Connection;
 use std::sync::Mutex;
-use tauri::State;
+use tauri::{Emitter, Manager, State};
 
 pub struct AppState {
     pub db: Mutex<Connection>,
@@ -119,7 +119,30 @@ pub async fn add_key(
     };
     let note = if has_admin { bind_admin(&app, &state, id).await } else { None };
     let row = keys::get(&state.conn(), id)?;
+    if row.custom_base_url.is_some() {
+        // The row shows at once; its logo follows when the site answers.
+        let (app, row) = (app.clone(), row.clone());
+        tauri::async_runtime::spawn(async move { fetch_logo(&app, &row).await });
+    }
     Ok(AddOutcome { row: Some(row), check_error: None, note })
+}
+
+/// Looks up the logo of the row's website and saves it. No key is involved.
+async fn fetch_logo(app: &tauri::AppHandle, row: &keys::KeyRow) {
+    let Some(site) = &row.custom_base_url else { return };
+    let Some(url) = crate::logo::website(site) else { return };
+    let Some(logo) = crate::logo::find(&url).await else { return };
+    let _ = keys::set_logo(&app.state::<AppState>().conn(), row.id, site, &logo);
+    let _ = app.emit("usage-updated", row.id);
+}
+
+/// Changes another API's website and looks up its logo. The returned row has
+/// no logo when none was found.
+#[tauri::command]
+pub async fn set_website(app: tauri::AppHandle, state: State<'_, AppState>, id: i64, website: Option<String>) -> AppResult<keys::KeyRow> {
+    let row = keys::set_website(&state.conn(), id, website)?;
+    fetch_logo(&app, &row).await;
+    keys::get(&state.conn(), id)
 }
 
 /// Admin keys are Hello-bound by default. If the gesture is declined

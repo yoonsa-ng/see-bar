@@ -25,6 +25,7 @@ pub const CATALOG: &[Provider] = &[
     p("anthropic", "Anthropic", "A*", Some("https://api.anthropic.com"), true),
     p("xai", "xAI", "A*", Some("https://api.x.ai"), true),
     p("elevenlabs", "ElevenLabs", "B", Some("https://api.elevenlabs.io"), false),
+    p("cloudflare", "Cloudflare", "A", Some("https://api.cloudflare.com"), false),
     p("opencode-go", "OpenCode Go", "P", Some("https://opencode.ai/inference/go"), false),
     p("minimax", "MiniMax plan", "P", Some("https://api.minimax.io"), false),
     p("meta", "Meta — Muse (Model API)", "C", Some("https://api.meta.ai"), false),
@@ -35,7 +36,7 @@ pub const CATALOG: &[Provider] = &[
     p("fireworks", "Fireworks", "C", Some("https://api.fireworks.ai"), false),
     p("perplexity", "Perplexity", "C", Some("https://api.perplexity.ai"), false),
     p("cohere", "Cohere", "C", Some("https://api.cohere.com"), false),
-    p(CUSTOM, "Custom provider", "C", None, false),
+    p(CUSTOM, "Any other API", "C", None, false),
 ];
 
 const fn p(

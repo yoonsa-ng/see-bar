@@ -23,6 +23,15 @@ export const classNote: Record<string, string> = {
   C: "No billing API — manual balance",
 };
 
+/** The catalog line for one provider. */
+export const providerNote = (id: string, cls: string): string =>
+  id === "cloudflare" ? "Any API token — spend or AI credits, if it may read them"
+  : id === OTHER ? "Keep any key here, with its website's logo"
+  : classNote[cls] ?? cls;
+
+/** The catalog id for APIs See Bar doesn't know. */
+export const OTHER = "custom";
+
 /** OpenCode's name for a provider, where it differs from See Bar's. */
 const OPENCODE_IDS: Record<string, string> = { together: "togetherai", fireworks: "fireworks-ai" };
 export const openCodeId = (providerId: string) => OPENCODE_IDS[providerId] ?? providerId;

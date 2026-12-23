@@ -26,6 +26,7 @@ struct OutKey {
     secret: Plain,
     custom_name: Option<String>,
     custom_base_url: Option<String>,
+    logo: Option<String>,
     budget: Option<f64>,
     low_balance_threshold: Option<f64>,
     validated: bool,
@@ -67,6 +68,7 @@ struct InKey {
     secret: String,
     custom_name: Option<String>,
     custom_base_url: Option<String>,
+    logo: Option<String>,
     budget: Option<f64>,
     low_balance_threshold: Option<f64>,
     #[serde(default)]
@@ -121,6 +123,7 @@ pub fn build(conn: &Connection, master: Option<&Master>) -> AppResult<(Zeroizing
             label: row.label,
             custom_name,
             custom_base_url: row.custom_base_url,
+            logo: row.logo,
             budget: row.budget,
             low_balance_threshold: row.low_balance_threshold,
             validated: row.validated,
@@ -196,9 +199,9 @@ pub fn apply(conn: &Connection, payload: &[u8], master: Option<&Master>) -> AppR
         )?;
         tx.execute(
             "UPDATE keys SET budget = ?1, low_balance_threshold = ?2, validated = ?3, sort_order = ?4,
-                    created_at = COALESCE(?5, created_at)
-             WHERE id = ?6",
-            params![k.budget, k.low_balance_threshold, k.validated, next_order, k.created_at, row.id],
+                    created_at = COALESCE(?5, created_at), logo = ?6
+             WHERE id = ?7",
+            params![k.budget, k.low_balance_threshold, k.validated, next_order, k.created_at, k.logo.filter(|l| l.starts_with("data:image/")), row.id],
         )?;
         next_order += 1;
         res.unbound += bind(row.id, k.bound)?;
@@ -241,9 +244,12 @@ mod tests {
         keys::set_bound(&a, keys::admin_child(&a, oa).unwrap().unwrap(), true, &m).unwrap();
         keys::set_budget(&a, oa, Some(100.0)).unwrap();
 
+        let other = keys::insert(&a, NewKey { custom_name: Some("Shop".into()), custom_base_url: Some("shop.example".into()), ..nk("custom", "FAKE other", "FAKEFAKE-0034") }).unwrap();
+        keys::set_logo(&a, other.id, "https://shop.example", "data:image/png;base64,AAAA").unwrap();
+
         assert!(build(&a, None).is_err(), "a bound key needs the master key");
         let (payload, n) = build(&a, Some(&m)).unwrap();
-        assert_eq!(n, 2);
+        assert_eq!(n, 3);
         assert!(wants_binding(&payload));
 
         // Another PC: its own (different) master key.
@@ -251,9 +257,10 @@ mod tests {
         let b = open(&d2.path().join("b.db")).unwrap();
         let m2 = new_master();
         let r = apply(&b, &payload, Some(&m2)).unwrap();
-        assert_eq!((r.added, r.skipped, r.unbound), (2, 0, 0));
+        assert_eq!((r.added, r.skipped, r.unbound), (3, 0, 0));
         let rows = keys::list(&b).unwrap();
-        assert_eq!(rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), vec!["FAKE ds", "FAKE oa"]);
+        assert_eq!(rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), vec!["FAKE ds", "FAKE oa", "FAKE other"]);
+        assert_eq!(rows[2].logo.as_deref(), Some("data:image/png;base64,AAAA"));
         let ds2 = &rows[0];
         assert_eq!(ds2.low_balance_threshold, Some(5.0));
         assert_eq!(ds2.usage.as_ref().unwrap().left, Some(9.5));
@@ -264,12 +271,12 @@ mod tests {
 
         // Importing again adds nothing.
         let again = apply(&b, &payload, Some(&m2)).unwrap();
-        assert_eq!((again.added, again.skipped), (0, 2));
+        assert_eq!((again.added, again.skipped), (0, 3));
 
         // Without a master key, bound keys arrive DPAPI-only and are counted.
         let d3 = tempfile::tempdir().unwrap();
         let c = open(&d3.path().join("c.db")).unwrap();
         let r = apply(&c, &payload, None).unwrap();
-        assert_eq!((r.added, r.unbound), (2, 1));
+        assert_eq!((r.added, r.unbound), (3, 1));
     }
 }

@@ -5,6 +5,7 @@
 mod admin;
 mod aimlapi;
 mod anthropic;
+mod cloudflare;
 mod deepseek;
 mod elevenlabs;
 mod http;
@@ -100,7 +101,7 @@ pub trait Adapter {
 pub fn supports(provider_id: &str) -> bool {
     matches!(
         provider_id,
-        "openrouter" | "aimlapi" | "deepseek" | "openai" | "anthropic" | "xai" | "elevenlabs" | "opencode-go" | "minimax"
+        "openrouter" | "aimlapi" | "deepseek" | "openai" | "anthropic" | "xai" | "elevenlabs" | "opencode-go" | "minimax" | "cloudflare"
     )
 }
 
@@ -121,6 +122,7 @@ pub async fn fetch(provider_id: &str, key: &SecretKey) -> Result<Reading, FetchE
         "elevenlabs" => elevenlabs::ElevenLabs::fetch(&origin(elevenlabs::ElevenLabs::ORIGIN), key).await,
         "opencode-go" => opencode_go::OpenCodeGo::fetch(&origin(opencode_go::OpenCodeGo::ORIGIN), key).await,
         "minimax" => minimax::MiniMax::fetch(&origin(minimax::MiniMax::ORIGIN), key).await,
+        "cloudflare" => cloudflare::Cloudflare::fetch(&origin(cloudflare::Cloudflare::ORIGIN), key).await,
         _ => Err(FetchError::Unsupported),
     }
 }
