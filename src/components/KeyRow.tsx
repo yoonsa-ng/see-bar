@@ -1,0 +1,447 @@
+import { useEffect, useRef, useState } from "react";
+import { errorText, ipc, type KeyRow as Row, type UsageSummary } from "../lib/ipc";
+import { addedOn, ago, classNote, CREDITS, mask, money, usesAdminKey, utcDay } from "../lib/format";
+import { ProviderMark } from "./ProviderMark";
+import { CopyIcon } from "./Icons";
+import { AdminKey, AlertThreshold, HelloSwitch, ManualBalance, Sparkline } from "./KeyExtras";
+
+/** Copy feedback for this row: seconds until the clipboard clears, or "never". */
+export type CopyState = { clearsIn: number | "never" } | null;
+
+interface Props {
+  row: Row;
+  expanded: boolean;
+  unlocked: boolean;
+  copy: CopyState;
+  onCopy: () => Promise<void>;
+  /** True while a refresh of this row is in flight. */
+  refreshing: boolean;
+  onRefresh: () => void;
+  onToggle: () => void;
+  onChanged: (row: Row) => void;
+  onRemoved: (id: number) => void;
+  /** Drag handle props from the sortable list (manual order only). */
+  dragHandle?: React.ReactNode;
+}
+
+export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRefresh, onToggle, onChanged, onRemoved, dragHandle }: Props) {
+  const [editing, setEditing] = useState(false);
+  const [label, setLabel] = useState(row.label);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Re-mask whenever the row closes or the vault locks.
+  useEffect(() => {
+    if (!expanded) {
+      setEditing(false);
+      setConfirmRemove(false);
+      setRevealed(null);
+      setError(null);
+    }
+  }, [expanded]);
+  useEffect(() => {
+    if (!unlocked) setRevealed(null);
+  }, [unlocked]);
+  useEffect(() => () => setRevealed(null), []);
+
+  useEffect(() => {
+    if (editing) inputRef.current?.select();
+  }, [editing]);
+
+  async function copyKey() {
+    setCopying(true);
+    setError(null);
+    try {
+      await onCopy();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setCopying(false);
+    }
+  }
+
+  async function reveal() {
+    setBusy(true);
+    setError(null);
+    try {
+      setRevealed(await ipc.revealKey(row.id));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveLabel() {
+    if (label.trim() === row.label) return setEditing(false);
+    setBusy(true);
+    try {
+      onChanged(await ipc.renameKey(row.id, label));
+      setEditing(false);
+      setError(null);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    setBusy(true);
+    try {
+      await ipc.removeKey(row.id);
+      onRemoved(row.id);
+    } catch (e) {
+      setError(errorText(e));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className={`row${expanded ? " open" : ""}${copy ? " copied" : ""}${row.usage?.low ? " low" : ""}`}>
+      <div className="row-line">
+        {dragHandle}
+        <button className="row-main" onClick={onToggle} aria-expanded={expanded}>
+          <ProviderMark id={row.providerId} name={row.providerName} />
+          <span className="row-text">
+            <span className="row-top">
+              <span className="provider">{row.providerName}</span>
+              {!row.validated && <span className="dot warn" title="Not validated with the provider yet" />}
+            </span>
+            <span className="label">{row.label}</span>
+            {copy ? (
+              <span className="copied-note" role="status">
+                Copied — {copy.clearsIn === "never" ? "stays on clipboard" : `clears in ${copy.clearsIn}s`}
+              </span>
+            ) : (
+              <span className="masked">
+                {mask(row.last4)}
+                {(row.tracked || row.usage) && <Freshness row={row} refreshing={refreshing} unlocked={unlocked} />}
+              </span>
+            )}
+          </span>
+          <Figures row={row} />
+        </button>
+        <button
+          className="icon-btn copy-btn"
+          onClick={copyKey}
+          disabled={copying}
+          title={unlocked ? "Copy key" : "Copy key (asks for Windows Hello)"}
+          aria-label={`Copy ${row.providerName} key`}
+        >
+          {copying ? <span className="spinner" aria-hidden="true" /> : <CopyIcon />}
+        </button>
+      </div>
+
+      {!expanded && error && <p className="error row-error" role="alert">{error}</p>}
+
+      {expanded && (
+        <div className="detail">
+          <dl>
+            <dt>Label</dt>
+            <dd>
+              {editing ? (
+                <form
+                  className="inline-edit"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    saveLabel();
+                  }}
+                >
+                  <input
+                    ref={inputRef}
+                    value={label}
+                    maxLength={80}
+                    onChange={(e) => setLabel(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        setLabel(row.label);
+                        setEditing(false);
+                      }
+                    }}
+                    disabled={busy}
+                  />
+                  <button type="submit" className="btn small" disabled={busy}>Save</button>
+                </form>
+              ) : (
+                <button className="link" onClick={() => setEditing(true)}>{row.label} — edit</button>
+              )}
+            </dd>
+            <dt>Key</dt>
+            <dd>
+              {revealed !== null ? (
+                <span className="revealed">
+                  <span className="mono wrap revealed-key">{revealed}</span>
+                  <button className="link small-link" onClick={() => setRevealed(null)}>Hide</button>
+                </span>
+              ) : (
+                <span className="revealed">
+                  <span className="mono">{mask(row.last4)}</span>
+                  <button className="link small-link" onClick={reveal} disabled={busy}>
+                    {unlocked ? "Reveal" : "Reveal (Hello)"}
+                  </button>
+                </span>
+              )}
+            </dd>
+            {row.tracked || row.usage ? (
+              <UsageDetail row={row} refreshing={refreshing} onRefresh={onRefresh} />
+            ) : (
+              <>
+                <dt>Tracking</dt>
+                <dd>{classNote[row.providerClass] ?? row.providerClass}</dd>
+              </>
+            )}
+            <dt>Protection</dt>
+            <dd>
+              <HelloSwitch row={row} onChanged={onChanged} />
+            </dd>
+            {usesAdminKey(row.providerId) ? (
+              <AdminKey row={row} onChanged={onChanged} />
+            ) : null}
+            {!row.tracked && <ManualBalance row={row} onChanged={onChanged} />}
+            {(row.usage || row.tracked) && <AlertThreshold row={row} onChanged={onChanged} />}
+            {row.customBaseUrl && (
+              <>
+                <dt>Base URL</dt>
+                <dd className="mono wrap">{row.customBaseUrl}</dd>
+              </>
+            )}
+            <dt>Added</dt>
+            <dd>{addedOn(row.createdAt)}</dd>
+          </dl>
+
+          {row.usage && <Sparkline row={row} />}
+
+          {error && <p className="error" role="alert">{error}</p>}
+
+          {confirmRemove ? (
+            <div className="confirm">
+              <p>Remove this key from the vault? It can't be recovered here — you'd paste it again from {row.providerName}.</p>
+              <div className="actions">
+                <button className="btn danger" onClick={remove} disabled={busy}>Remove key</button>
+                <button className="btn ghost" onClick={() => setConfirmRemove(false)} disabled={busy}>Cancel</button>
+              </div>
+            </div>
+          ) : (
+            <div className="actions">
+              <button className="btn ghost danger-text" onClick={() => setConfirmRemove(true)}>Remove…</button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function leftTitle(u: UsageSummary): string {
+  if (u.leftKind === "limit" && u.currency === CREDITS)
+    return `Credits left of ${money(u.limit, u.currency)} this billing period`;
+  if (u.leftKind === "limit") return `Remaining on this key's ${money(u.limit, u.currency)} cap`;
+  if (u.leftKind === "none") return u.note ?? "Not exposed to this key";
+  if (u.leftKind === "budget")
+    return u.budget === null
+      ? "Set a monthly budget to see what's left"
+      : `${money(u.spent, u.currency)} spent of a ${money(u.budget, u.currency)} monthly budget (organization-wide)`;
+  return u.source === "manual" ? "Balance you entered" : "Account balance";
+}
+
+const BASIS: Record<string, string> = {
+  rolling: "Last 7 days, reported by the provider",
+  rollingDerived: "Last 7 days, derived from this app's snapshots",
+  calendar: "Since Monday 00:00 UTC — rolling 7 days needs a week of history",
+  derived: "Last 7 days, derived from balance drops; top-ups excluded",
+  manual: "Last 7 days, from the drops between balances you entered",
+};
+
+/** Every figure says whether it is exact, derived or manual. */
+export function provenance(u: UsageSummary): "exact" | "derived" | "manual" {
+  if (u.source === "manual" || u.weekBasis === "manual") return "manual";
+  if (u.weekBasis === "derived" || u.weekBasis === "rollingDerived") return "derived";
+  return "exact";
+}
+
+function leftLabel(u: UsageSummary | null): string {
+  if (u?.leftKind === "limit") return u.currency === CREDITS ? "left" : "cap left";
+  if (u?.leftKind === "budget") return u.budget === null ? "month" : "budget left";
+  return "left";
+}
+
+function leftValue(u: UsageSummary): string {
+  if (u.leftKind === "none") return "no cap";
+  if (u.leftKind === "budget" && u.budget === null) return money(u.spent, u.currency);
+  return money(u.left, u.currency);
+}
+
+function Figures({ row }: { row: Row }) {
+  const u = row.usage;
+  if (!row.tracked && !u) {
+    return (
+      <span className="figures" title="No live figures — enter a balance in the detail view">
+        <span className="fig"><span className="fig-k">left</span><span className="fig-v dim">—</span></span>
+        <span className="fig"><span className="fig-k">week</span><span className="fig-v dim">—</span></span>
+      </span>
+    );
+  }
+  const stale = row.lastError !== null;
+  const prov = u ? provenance(u) : null;
+  return (
+    <span className={`figures${stale ? " stale" : ""}`}>
+      <span className="fig" title={u ? leftTitle(u) : "Not checked yet"}>
+        <span className="fig-k">{leftLabel(u)}</span>
+        <span className={`fig-v${u?.low ? " amber" : ""}`}>{!u ? "…" : leftValue(u)}</span>
+      </span>
+      <span className="fig" title={u?.weekBasis ? BASIS[u.weekBasis] : "Not enough history yet"}>
+        <span className="fig-k">
+          {u?.weekBasis === "calendar" ? "since Mon" : "7 days"}
+          {prov && prov !== "exact" && <span className={`prov ${prov}`}>{prov === "derived" ? "≈" : "m"}</span>}
+        </span>
+        <span className="fig-v">{!u ? "…" : u.week === null ? "—" : money(u.week, u.currency)}</span>
+      </span>
+    </span>
+  );
+}
+
+/** The stored key refresh uses needs Windows Hello. */
+function waitsForHello(row: Row): boolean {
+  return usesAdminKey(row.providerId) ? !!row.adminBound : row.bound;
+}
+
+function Freshness({ row, refreshing, unlocked }: { row: Row; refreshing: boolean; unlocked: boolean }) {
+  if (refreshing) return <span className="fresh"> · updating…</span>;
+  if (row.tracked && waitsForHello(row) && !unlocked) {
+    return (
+      <span className="fresh" title="This key needs Windows Hello, so its figures update while the vault is unlocked">
+        {" "}· {ago(row.usage?.asOf ?? row.lastCheckedAt)}, updates when unlocked
+      </span>
+    );
+  }
+  if (row.lastError) {
+    return (
+      <span className="fresh warn" title={row.lastError}>
+        {" "}· stale{row.usage ? `, ${ago(row.usage.asOf)}` : ""}
+      </span>
+    );
+  }
+  return <span className="fresh"> · {ago(row.usage?.asOf ?? row.lastCheckedAt)}</span>;
+}
+
+function UsageDetail({ row, refreshing, onRefresh }: { row: Row; refreshing: boolean; onRefresh: () => void }) {
+  const u = row.usage;
+  const c = u?.currency ?? "USD";
+  const rollingFrom = u ? new Date(new Date(u.historySince).getTime() + 7 * 86400_000) : null;
+  const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return (
+    <>
+      {u && (
+        <>
+          <dt>{u.leftKind === "limit" && c !== CREDITS ? "Cap left" : u.leftKind === "budget" ? "Spent" : "Left"}</dt>
+          <dd>
+            {u.leftKind === "budget" ? (
+              u.budget === null ? (
+                <>
+                  {money(u.spent, c)}
+                  <span className="sub"> spent this month — set a budget below to see what's left</span>
+                </>
+              ) : (
+                <>
+                  {money(u.spent, c)}
+                  <span className="sub"> spent of {money(u.budget, c)} — {money(u.left, c)} left this month</span>
+                </>
+              )
+            ) : (
+              <>
+                {u.leftKind === "none" ? "—" : money(u.left, c)}
+                <span className="sub">
+                  {u.leftKind === "limit"
+                    ? ` of ${money(u.limit, c)}${u.limitReset ? `, resets ${u.limitReset}` : ", never resets"}`
+                    : u.source === "manual"
+                      ? " entered by you"
+                      : " account balance"}
+                </span>
+              </>
+            )}
+            {u.source === "manual" && <span className="prov-tag manual">manual</span>}
+          </dd>
+          <dt>Last 7 days</dt>
+          <dd>
+            {u.rolling7 !== null ? money(u.rolling7, c) : "—"}
+            {u.rolling7 !== null && <span className={`prov-tag ${provenance(u)}`}>{provenance(u)}</span>}
+            <span className="sub">
+              {u.rolling7 !== null
+                ? u.weekBasis === "derived" || u.weekBasis === "manual"
+                  ? `${u.weekSince ? ` since ${day(u.weekSince)} (first ${u.weekBasis === "manual" ? "entry" : "snapshot"})` : ""}, from balance drops`
+                  : u.rolling7Derived
+                    ? " from snapshots"
+                    : " reported"
+                : u.weekBasis === "derived" || u.weekBasis === "manual"
+                  ? " needs two balances to compare"
+                  : rollingFrom
+                    ? ` from ${day(rollingFrom.toISOString())}, once a week of history exists`
+                    : ""}
+            </span>
+          </dd>
+          {u.topUps !== null && u.topUps > 0 && (
+            <>
+              <dt>{c === CREDITS ? "Refills" : "Top-ups"}</dt>
+              <dd>
+                {money(u.topUps, c)}
+                <span className="sub">
+                  {c === CREDITS ? " restored by a period reset in the last 7 days — not counted as use" : " added in the last 7 days — not counted as use"}
+                </span>
+              </dd>
+            </>
+          )}
+          <dt>This week</dt>
+          <dd>
+            {money(u.calendarWeek, c)}
+            <span className="sub"> since {utcDay(u.weekStart)} (UTC)</span>
+          </dd>
+          {(u.today !== null || u.month !== null) && (
+            <>
+              <dt>Today / month</dt>
+              <dd>
+                {money(u.today, c)} / {money(u.month, c)}
+                {u.orgWide && <span className="sub"> · whole organization</span>}
+              </dd>
+            </>
+          )}
+          {u.completeThrough && (
+            <>
+              <dt>Complete to</dt>
+              <dd className="sub">{new Date(u.completeThrough).toLocaleString()}</dd>
+            </>
+          )}
+          {u.note && (
+            <>
+              <dt>Note</dt>
+              <dd className="sub">{u.note}</dd>
+            </>
+          )}
+        </>
+      )}
+      <dt>Updated</dt>
+      <dd>
+        <span className="revealed">
+          <span>{refreshing ? "updating…" : ago(u?.asOf ?? null)}</span>
+          {row.tracked && (
+            <button className="link small-link" onClick={onRefresh} disabled={refreshing}>
+              Refresh
+            </button>
+          )}
+        </span>
+      </dd>
+      {row.lastError && (
+        <>
+          <dt>Last try</dt>
+          <dd className="warn-text">
+            {row.lastError} ({ago(row.lastCheckedAt)})
+          </dd>
+        </>
+      )}
+    </>
+  );
+}

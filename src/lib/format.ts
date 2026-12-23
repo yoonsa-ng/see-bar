@@ -1,0 +1,76 @@
+export const mask = (last4: string) => `•••• ${last4}`;
+
+/** "Added Dec 19" style date from an ISO timestamp. */
+export function addedOn(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+/** Two-letter monogram, for providers without a bundled logo. */
+export function monogram(name: string): string {
+  const words = name.replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+  return (words[0] ?? "?").slice(0, 2).toUpperCase();
+}
+
+/** What each provider class can honestly show. */
+export const classNote: Record<string, string> = {
+  A: "Reports usage directly",
+  "A*": "Usage needs a separate admin key",
+  B: "Balance only — weekly use is derived",
+  "B/C": "Balance where exposed, else manual",
+  C: "No billing API — manual balance",
+  "C*": "Capabilities not yet known",
+};
+
+/** Providers that bill in credits rather than money (ElevenLabs). */
+export const CREDITS = "credits";
+
+/** "$12.34" / "¥80.00"; tiny non-zero amounts read "<$0.01". Credits read
+ *  "8,450 credits", or "1.2M credits" from a million up. */
+export function money(v: number | null | undefined, currency = "USD"): string {
+  if (v === null || v === undefined) return "—";
+  if (currency === CREDITS) {
+    const n = new Intl.NumberFormat(undefined, {
+      notation: Math.abs(v) >= 1_000_000 ? "compact" : "standard",
+      maximumFractionDigits: Math.abs(v) >= 1_000_000 ? 1 : 0,
+    }).format(v);
+    return `${n} credits`;
+  }
+  const fmt = (n: number) =>
+    new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2,
+    }).format(n);
+  if (v > 0 && v < 0.005) return `<${fmt(0.01)}`;
+  return fmt(v);
+}
+
+/** "just now", "4m ago", "3h ago", "2d ago". */
+export function ago(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return "never";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "";
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+/** "Mon Dec 14" from an ISO timestamp, in UTC (week windows are UTC). */
+export function utcDay(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+/** Providers whose usage is read with a separate admin/management key. */
+export const ADMIN_PROVIDERS = ["openai", "anthropic", "xai"];
+export const usesAdminKey = (providerId: string) => ADMIN_PROVIDERS.includes(providerId);
+/** What the provider calls that key. */
+export const adminKeyName = (providerId: string) => (providerId === "xai" ? "management key" : "admin key");
+/** Postpaid org spend against a user budget (xAI reports a real balance). */
+export const usesBudget = (providerId: string) => providerId === "openai" || providerId === "anthropic";

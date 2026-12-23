@@ -1,0 +1,140 @@
+mod alerts;
+mod antigravity;
+pub mod claude_plan;
+mod clipboard;
+mod commands;
+pub mod db;
+pub mod error;
+mod hello;
+pub mod providers;
+mod refresh;
+mod session;
+mod settings;
+mod shell;
+pub mod vault;
+
+use commands::AppState;
+use shell::dock;
+use std::sync::Mutex;
+use tauri::{Manager, RunEvent, WindowEvent};
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // `--no-dock`: run as a floating window (development), so a crashing dev
+    // build never leaves a reserved strip behind.
+    let no_dock = std::env::args().any(|a| a == "--no-dock");
+
+    // Give the strip back even if we panic.
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        dock::emergency_remove();
+        prev_hook(info);
+    }));
+
+    let conn = db::data_dir()
+        .and_then(|dir| db::open(&dir.join("vault.db")))
+        .expect("could not open the See Bar vault");
+
+    // An isolated dev panel keeps its own WebView2 profile too, or the
+    // installed app's browser process would host its page.
+    if let Some(dir) = db::dev_data_dir() {
+        // SAFETY: single-threaded here, before any other thread starts.
+        unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir.join("EBWebView")) };
+    }
+    let mut builder = tauri::Builder::default();
+    // Must be first: a second launch just brings the running panel back. An
+    // isolated dev panel (debug + SEE_BAR_DATA_DIR) runs beside it instead.
+    if db::dev_data_dir().is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| shell::show(app)));
+    }
+    let app = builder
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .manage(AppState { db: Mutex::new(conn) })
+        .setup(move |app| {
+            let s = settings::load(&app.state::<AppState>().conn());
+            let win = app.get_webview_window(shell::MAIN).expect("main window");
+            dock::init(
+                win.hwnd()?.0 as isize,
+                dock::DockConfig {
+                    enabled: !no_dock,
+                    width: s.width,
+                    auto_collapse: s.auto_collapse,
+                    topmost: s.always_on_top,
+                },
+            );
+            win.show()?;
+            shell::tray::build(app.handle())?;
+            session::start(app.handle().clone());
+            refresh::start(app.handle().clone());
+            claude_plan::listen(app.handle().clone());
+            // Best effort: the panel works without Claude Code.
+            if let Err(e) = claude_plan::upgrade() {
+                eprintln!("claude plan: {e}");
+            }
+            {
+                let state = app.state::<AppState>();
+                shell::tray::set_low(app.handle(), alerts::any_low(&state.conn()));
+            }
+            if !no_dock {
+                dock::spawn_watchdog(app.handle().clone());
+            }
+            Ok(())
+        })
+        .on_window_event(|w, ev| {
+            if let WindowEvent::CloseRequested { api, .. } = ev {
+                // Alt+F4 / close: hide to tray; only tray Quit exits.
+                api.prevent_close();
+                shell::hide(w.app_handle());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::list_providers,
+            commands::list_keys,
+            commands::add_key,
+            commands::rename_key,
+            commands::remove_key,
+            commands::vault_location,
+            commands::get_panel,
+            commands::save_settings,
+            commands::dock_hover,
+            commands::dock_preview_width,
+            commands::hide_panel,
+            commands::lock_status,
+            commands::unlock_vault,
+            commands::lock_vault,
+            commands::copy_key,
+            commands::reveal_key,
+            commands::refresh_keys,
+            commands::refresh_stale,
+            commands::refresh_status,
+            commands::set_admin_key,
+            commands::remove_admin_key,
+            commands::set_budget,
+            commands::set_threshold,
+            commands::add_manual_balance,
+            commands::key_history,
+            commands::reorder_keys,
+            commands::set_key_bound,
+            commands::export_vault,
+            commands::import_vault,
+            commands::claude_plan,
+            commands::claude_plan_connect,
+            commands::claude_plan_disconnect,
+            commands::claude_plan_show,
+            commands::open_claude_usage,
+            commands::antigravity,
+            commands::antigravity_show,
+            commands::antigravity_check,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building See Bar");
+
+    app.run(|_app, ev| {
+        if let RunEvent::Exit = ev {
+            clipboard::clear_pending(dock::hwnd());
+            dock::remove();
+        }
+    });
+}
