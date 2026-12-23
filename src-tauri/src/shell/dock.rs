@@ -5,6 +5,11 @@
 //! avoid it. Everything here runs on the main (window) thread. The window
 //! subclass never takes the `DOCK` lock: it only posts `WM_APP_REAPPLY` to
 //! itself, so `apply` can never be re-entered while it holds the lock.
+//!
+//! Shell replacements such as WinRust don't take AppBars. There the panel
+//! fits itself between the edges their bar keeps free, and doesn't raise itself
+//! again, so the bar and its menus stay over it. Nobody reports fullscreen
+//! apps there either, so the watchdog looks for them.
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -67,6 +72,22 @@ impl Dock {
 }
 
 type Rect = (i32, i32, i32, i32);
+
+/// Where the panel goes when no shell takes AppBars: the left edge, as high
+/// as the work area, so it ends where the shell's own bar begins. The work
+/// area's left edge counts only when such a bar is there to have set it.
+fn unreserved(mon: Rect, work: Rect, has_bar: bool, width: i32) -> Rect {
+    let left = if has_bar { work.0 } else { mon.0 };
+    (left, work.1, left + width, work.3)
+}
+
+/// Whether the window in front is a fullscreen app: it covers the monitor and
+/// isn't the desktop, or a normal maximized window (`framed_max`), which also
+/// covers it when the shell's bar hides itself.
+fn is_fullscreen(win: Rect, mon: Rect, framed_max: bool, class: &str) -> bool {
+    let covers = win.0 <= mon.0 && win.1 <= mon.1 && win.2 >= mon.2 && win.3 >= mon.3;
+    covers && !framed_max && !["Progman", "WorkerW", "RustExplorer", "Shell_TrayWnd"].contains(&class)
+}
 
 static DOCK: Mutex<Option<Dock>> = Mutex::new(None);
 // Read from the subclass proc and the panic hook without the lock.
@@ -188,7 +209,9 @@ fn reapply(force: bool) {
 pub fn check() {
     with_dock(|d| {
         if d.cfg.enabled && d.visible && !win::reservation_holds(d) {
-            REGISTERED.store(false, Ordering::SeqCst);
+            if !REGISTERED.swap(false, Ordering::SeqCst) {
+                FULLSCREEN.store(win::fullscreen_in_front(), Ordering::SeqCst);
+            }
             d.last_reserved = None;
             win::apply(d, true);
         }
@@ -219,11 +242,12 @@ mod win {
         DefSubclassProc, SHAppBarMessage, SetWindowSubclass,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST,
-        PostMessageW, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SetWindowLongPtrW,
-        PBT_APMSUSPEND, SetWindowPos, WM_ACTIVATE, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED,
-        WM_POWERBROADCAST, WM_WINDOWPOSCHANGED, WM_WTSSESSION_CHANGE, WS_EX_APPWINDOW,
-        WS_EX_TOOLWINDOW, WTS_SESSION_LOCK,
+        FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
+        GetWindowRect, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed,
+        PBT_APMSUSPEND, PostMessageW, RegisterWindowMessageW, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WM_ACTIVATE, WM_APP, WM_DISPLAYCHANGE,
+        WM_DPICHANGED, WM_POWERBROADCAST, WM_WINDOWPOSCHANGED, WM_WTSSESSION_CHANGE, WS_CAPTION,
+        WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WTS_SESSION_LOCK,
     };
     use windows::core::w;
 
@@ -278,15 +302,63 @@ mod win {
         }
     }
 
+    /// Never takes the focus, and leaves the windows it owns alone: with a
+    /// hidden IME window attached, Windows reports success but doesn't make
+    /// the panel topmost again unless owned windows are left out.
+    const STAY: SET_WINDOW_POS_FLAGS = SET_WINDOW_POS_FLAGS(SWP_NOACTIVATE.0 | SWP_NOOWNERZORDER.0);
+
+    fn is_topmost(h: HWND) -> bool {
+        unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0 }
+    }
+
+    /// WinRust's bar is up.
+    fn has_shell_bar() -> bool {
+        unsafe { FindWindowW(w!("topbar"), None).is_ok_and(|b| IsWindowVisible(b).as_bool()) }
+    }
+
+    /// A fullscreen app is in front on the panel's monitor. Overlays such as
+    /// screenshot tools (tool windows) don't count.
+    pub fn fullscreen_in_front() -> bool {
+        unsafe {
+            let h = GetForegroundWindow();
+            if h.is_invalid() || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+                return false;
+            }
+            if GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize != 0 {
+                return false;
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(h, &mut r).is_err() {
+                return false;
+            }
+            let caption = WS_CAPTION.0 as isize;
+            let framed_max = IsZoomed(h).as_bool() && GetWindowLongPtrW(h, GWL_STYLE) & caption == caption;
+            let mut name = [0u16; 64];
+            let n = GetClassNameW(h, &mut name).max(0) as usize;
+            let (mon, _, _) = primary();
+            let t = |r: RECT| (r.left, r.top, r.right, r.bottom);
+            is_fullscreen(t(r), t(mon), framed_max, &String::from_utf16_lossy(&name[..n]))
+        }
+    }
+
     fn px(logical: u32, scale: f64) -> i32 {
         (logical as f64 * scale).round() as i32
     }
 
     pub fn apply(d: &mut Dock, force: bool) {
         let h = hwnd(d.hwnd);
-        let (mon, _work, scale) = primary();
-        let on_top = (d.cfg.topmost || d.hover) && !FULLSCREEN.load(Ordering::SeqCst);
-        let z = if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let (mon, work, scale) = primary();
+        let wants_top = d.cfg.topmost || d.hover;
+        let on_top = wants_top && !FULLSCREEN.load(Ordering::SeqCst);
+        // Behind a fullscreen app means at the bottom: merely not topmost
+        // would leave the panel over a borderless game.
+        let z = if on_top {
+            HWND_TOPMOST
+        } else if wants_top {
+            HWND_BOTTOM
+        } else {
+            HWND_NOTOPMOST
+        };
         let window_px = px(d.window_logical(), scale);
 
         if !d.cfg.enabled {
@@ -294,7 +366,7 @@ mod win {
             unsafe {
                 let mut r = RECT::default();
                 let _ = GetWindowRect(h, &mut r);
-                let _ = SetWindowPos(h, Some(z), 0, 0, window_px, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOMOVE);
+                let _ = SetWindowPos(h, Some(z), 0, 0, window_px, r.bottom - r.top, STAY | SWP_NOMOVE);
             }
             return;
         }
@@ -314,7 +386,13 @@ mod win {
                 }
                 d.last_reserved = None;
             }
+            let registered = REGISTERED.load(Ordering::SeqCst);
             match d.last_reserved {
+                _ if !registered => {
+                    let t = |r: RECT| (r.left, r.top, r.right, r.bottom);
+                    let (left, top, right, bottom) = unreserved(t(mon), t(work), has_shell_bar(), reserve_px);
+                    rc = RECT { left, top, right, bottom };
+                }
                 Some((w, granted)) if !force && w == wanted => {
                     rc = RECT { left: granted.0, top: granted.1, right: granted.2, bottom: granted.3 };
                 }
@@ -329,7 +407,11 @@ mod win {
                     d.last_reserved = Some((wanted, (rc.left, rc.top, rc.right, rc.bottom)));
                 }
             }
-            let _ = SetWindowPos(h, Some(z), rc.left, rc.top, window_px, rc.bottom - rc.top, SWP_NOACTIVATE);
+            // Without AppBars the watchdog comes by every 2 s: raising the
+            // panel each time would cover the shell's own menus.
+            let keep_order = !registered && on_top && is_topmost(h);
+            let flags = if keep_order { STAY | SWP_NOZORDER } else { STAY };
+            let _ = SetWindowPos(h, Some(z), rc.left, rc.top, window_px, rc.bottom - rc.top, flags);
         }
     }
 
@@ -414,6 +496,9 @@ mod win {
     pub fn reservation_holds(_: &Dock) -> bool {
         true
     }
+    pub fn fullscreen_in_front() -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -444,6 +529,32 @@ mod tests {
         // Dragging the edge resizes the window before the reservation follows.
         let d = dock(false, false, Some(500));
         assert_eq!((d.reserved_logical(), d.window_logical()), (360, 500));
+    }
+
+    #[test]
+    fn without_appbars_it_ends_at_the_shells_bar() {
+        let mon = (0, 0, 7680, 2160);
+        // Bar along the bottom, the top, the left; then one that auto-hides.
+        assert_eq!(unreserved(mon, (0, 0, 7680, 2088), true, 540), (0, 0, 540, 2088));
+        assert_eq!(unreserved(mon, (0, 72, 7680, 2160), true, 540), (0, 72, 540, 2160));
+        assert_eq!(unreserved(mon, (72, 0, 7680, 2160), true, 540), (72, 0, 612, 2160));
+        assert_eq!(unreserved(mon, mon, true, 540), (0, 0, 540, 2160));
+        // No bar: a left inset is our own strip, left over from Explorer.
+        assert_eq!(unreserved(mon, (540, 0, 7680, 2160), false, 540), (0, 0, 540, 2160));
+    }
+
+    #[test]
+    fn only_real_fullscreen_apps_count() {
+        let mon = (0, 0, 7680, 2160);
+        assert!(is_fullscreen(mon, mon, false, "UnityWndClass"));
+        assert!(is_fullscreen((-1, -1, 7681, 2161), mon, false, "Chrome_WidgetWin_1"));
+        // Maximized above a bar, maximized over a hidden one, another monitor.
+        assert!(!is_fullscreen((-8, -8, 7688, 2096), mon, true, "Notepad"));
+        assert!(!is_fullscreen((-8, -8, 7688, 2168), mon, true, "Notepad"));
+        assert!(!is_fullscreen((7680, 0, 11520, 2160), mon, false, "UnityWndClass"));
+        // The desktop is as large as the screen.
+        assert!(!is_fullscreen(mon, mon, false, "Progman"));
+        assert!(!is_fullscreen(mon, mon, false, "RustExplorer"));
     }
 
     #[test]
