@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { errorText, ipc, type KeyRow, type Provider } from "../lib/ipc";
+import { errorText, ipc, type KeyRow, type PlanTool, type Provider } from "../lib/ipc";
 import { adminKeyName, classNote, usesBudget } from "../lib/format";
-import { AntigravityConnect } from "./Antigravity";
 import { ClaudePlanConnect } from "./ClaudePlan";
+import { PLAN_TOOLS, PlanConnect } from "./PlanRows";
 import { ProviderMark } from "./ProviderMark";
 
 interface Props {
@@ -11,13 +11,19 @@ interface Props {
   onAdded: (row: KeyRow, note: string | null) => void;
 }
 
+/** Which key to paste, where a service has more than one kind. */
+const keyHint: Record<string, string> = {
+  "opencode-go": "Use the API key you use for OpenCode Go. It needs an active Go plan.",
+  minimax: "Use your M Plan (or Token Plan) API key. A pay-as-you-go key has no plan limits.",
+};
+
 // Pick provider → paste key → one live check → label
 // → save. OpenAI/Anthropic take an optional, separately vaulted admin key.
 export function AddSlideOver({ providers, onClose, onAdded }: Props) {
   const [query, setQuery] = useState("");
   const [provider, setProvider] = useState<Provider | null>(null);
-  // Not a key: subscription limits via Claude Code or the Antigravity CLI.
-  const [plan, setPlan] = useState<"claude" | "antigravity" | null>(null);
+  // Not a key: limits or spend from a tool on this PC.
+  const [plan, setPlan] = useState<"claude" | PlanTool | null>(null);
   const [label, setLabel] = useState("");
   const [secret, setSecret] = useState("");
   const [customName, setCustomName] = useState("");
@@ -47,7 +53,7 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
 
   const q = query.trim().toLowerCase();
   const showPlan = "claude plan pro max subscription anthropic".includes(q);
-  const showAntigravity = "antigravity plan google ai pro ultra gemini subscription".includes(q);
+  const tools = PLAN_TOOLS.filter((t) => t.search.includes(q));
   const isCustom = provider?.id === "custom";
   const needsAdmin = provider?.needsAdminKey ?? false;
   // Checked live on save: gateways with their own key, admin providers only
@@ -100,8 +106,8 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
 
       {plan === "claude" ? (
         <ClaudePlanConnect onDone={onClose} />
-      ) : plan === "antigravity" ? (
-        <AntigravityConnect onDone={onClose} />
+      ) : plan ? (
+        <PlanConnect tool={plan} onDone={onClose} />
       ) : !provider ? (
         <div className="so-body">
           <input
@@ -123,17 +129,17 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
                 </button>
               </li>
             )}
-            {showAntigravity && (
-              <li>
-                <button className="catalog-item" onClick={() => setPlan("antigravity")}>
-                  <ProviderMark id="antigravity" name="Antigravity" size={28} />
+            {tools.map((t) => (
+              <li key={`tool-${t.id}`}>
+                <button className="catalog-item" onClick={() => setPlan(t.id)}>
+                  <ProviderMark id={t.id} name={t.name} size={28} />
                   <span>
-                    <span className="provider">Antigravity plan</span>
-                    <span className="hint">Subscription limits via the Antigravity CLI — no key</span>
+                    <span className="provider">{t.title}</span>
+                    <span className="hint">{t.listHint}</span>
                   </span>
                 </button>
               </li>
-            )}
+            ))}
             {matches.map((p) => (
               <li key={p.id}>
                 <button className="catalog-item" onClick={() => setProvider(p)}>
@@ -145,7 +151,7 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
                 </button>
               </li>
             ))}
-            {matches.length === 0 && !showPlan && !showAntigravity && <li className="hint pad">No match — use “Custom provider”.</li>}
+            {matches.length === 0 && !showPlan && tools.length === 0 && <li className="hint pad">No match — use “Custom provider”.</li>}
           </ul>
         </div>
       ) : (
@@ -175,6 +181,8 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
               </label>
             </>
           )}
+
+          {keyHint[provider.id] && <p className="hint">{keyHint[provider.id]}</p>}
 
           <label>
             API key
@@ -257,7 +265,7 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
           </button>
           <p className="hint">
             {willCheck
-              ? `One call to ${provider.displayName} confirms the ${needsAdmin ? "admin key and reads this month's costs" : "key and reads its balance"}. Then it's encrypted with Windows DPAPI; only the last 4 characters are shown.`
+              ? `One call to ${provider.displayName} confirms the ${needsAdmin ? "admin key and reads this month's costs" : provider.class === "P" ? "key and reads its limits" : "key and reads its balance"}. Then it's encrypted with Windows DPAPI; only the last 4 characters are shown.`
               : needsAdmin
                 ? "Encrypted with Windows DPAPI before it touches disk. Without an admin key the row has no live figures; you can enter a balance by hand."
                 : "Encrypted with Windows DPAPI before it touches disk. This provider has no billing API: enter balances by hand in the key's detail view."}

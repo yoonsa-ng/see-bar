@@ -2,7 +2,7 @@
 // Nothing returned here ever contains key material.
 import { invoke } from "@tauri-apps/api/core";
 
-export type ProviderClass = "A" | "A*" | "B" | "C" | "B/C" | "C*";
+export type ProviderClass = "A" | "A*" | "B" | "C" | "P";
 
 export interface Provider {
   id: string;
@@ -46,6 +46,8 @@ export interface UsageSummary {
   low: boolean;
   asOf: string;
   historySince: string;
+  /** Subscription keys: percent-used limits instead of money. */
+  limits: Limit[];
   note: string | null;
 }
 
@@ -185,10 +187,10 @@ export const ipc = {
   claudePlanDisconnect: () => invoke<ClaudePlanState>("claude_plan_disconnect"),
   claudePlanShow: (shown: boolean) => invoke<ClaudePlanState>("claude_plan_show", { shown }),
   openClaudeUsage: () => invoke<void>("open_claude_usage"),
-  antigravity: () => invoke<AntigravityState>("antigravity"),
-  /** Adds the Antigravity row and checks at once, or removes it. */
-  antigravityShow: (shown: boolean) => invoke<AntigravityState>("antigravity_show", { shown }),
-  antigravityCheck: () => invoke<void>("antigravity_check"),
+  planRow: (tool: PlanTool) => invoke<PlanRowState>("plan_row", { tool }),
+  /** Adds a tool's row and checks it at once, or removes it. */
+  planRowShow: (tool: PlanTool, shown: boolean) => invoke<PlanRowState>("plan_row_show", { tool, shown }),
+  planRowCheck: (tool: PlanTool) => invoke<void>("plan_row_check", { tool }),
   /** Hello, then a save dialog. null = cancelled. */
   exportVault: (passphrase: string) => invoke<{ path: string; keys: number } | null>("export_vault", { passphrase }),
   /** Hello, then an open dialog. null = cancelled. */
@@ -201,25 +203,37 @@ export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : "Something went wrong.";
 }
 
-/** Antigravity plan usage via its own CLI. */
-export interface AntigravityLimit {
-  /** "5h", "weekly", … */
+/** Rows that need no key, read from each tool's own program. */
+export type PlanTool = "antigravity" | "codex" | "copilot" | "opencode";
+export interface Limit {
+  /** "5h", "weekly", "monthly", … */
   window: string;
   usedPct: number | null;
   /** Count-based limits: how many are left. */
   left: number | null;
   resetsAt: string | null;
 }
-export interface AntigravityGroup {
+export interface LimitGroup {
   name: string;
-  limits: AntigravityLimit[];
+  limits: Limit[];
 }
-export interface AntigravityState {
+/** Estimated USD on one model. */
+export interface Spend {
+  /** OpenCode's provider id, e.g. "meta". */
+  provider: string;
+  model: string;
+  days7: number;
+  days30: number;
+}
+export interface PlanRowState {
+  tool: PlanTool;
   shown: boolean;
-  /** The Antigravity CLI is on this PC. */
+  /** The tool is on this PC. */
   installed: boolean;
   checking: boolean;
-  groups: AntigravityGroup[];
+  groups: LimitGroup[];
+  spend: Spend[] | null;
+  note: string | null;
   /** When the figures were read. */
   at: string | null;
   checkedAt: string | null;

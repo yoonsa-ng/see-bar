@@ -21,6 +21,8 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
 pub enum FetchError {
     #[error("Key rejected ({0}) — it may be revoked or mistyped")]
     Rejected(u16),
+    #[error("This key has no active {0} plan")]
+    NoPlan(&'static str),
     #[error("Rate limited by the provider — will retry next refresh")]
     RateLimited,
     #[error("Provider error ({0}) — will retry next refresh")]
@@ -33,6 +35,7 @@ pub enum FetchError {
     Unsupported,
 }
 
+#[cfg(test)]
 impl FetchError {
     pub fn is_rejected(&self) -> bool {
         matches!(self, FetchError::Rejected(_))
@@ -42,7 +45,7 @@ impl FetchError {
 pub enum Got<T> {
     Ok(T),
     /// 401/403 on an endpoint that may legitimately refuse this key type.
-    Forbidden,
+    Forbidden(u16),
 }
 
 fn host(url: &str) -> String {
@@ -69,7 +72,7 @@ pub async fn get_with<T: DeserializeOwned>(url: &str, auth: Auth<'_>, query: &[(
 pub async fn post_required_with<T: DeserializeOwned>(url: &str, auth: Auth<'_>, body: &serde_json::Value) -> Result<T, FetchError> {
     match send(CLIENT.post(url).json(body), url, auth).await? {
         Got::Ok(v) => Ok(v),
-        Got::Forbidden => Err(FetchError::Rejected(401)),
+        Got::Forbidden(s) => Err(FetchError::Rejected(s)),
     }
 }
 
@@ -93,7 +96,7 @@ async fn send<T: DeserializeOwned>(req: reqwest::RequestBuilder, url: &str, auth
     let status = resp.status().as_u16();
     match status {
         200..=299 => {}
-        401 | 403 => return Ok(Got::Forbidden),
+        401 | 403 => return Ok(Got::Forbidden(status)),
         429 => return Err(FetchError::RateLimited),
         _ => return Err(FetchError::Provider(status)),
     }
@@ -104,7 +107,7 @@ async fn send<T: DeserializeOwned>(req: reqwest::RequestBuilder, url: &str, auth
 pub async fn get_required_with<T: DeserializeOwned>(url: &str, auth: Auth<'_>, query: &[(&str, &str)]) -> Result<T, FetchError> {
     match get_with(url, auth, query).await? {
         Got::Ok(v) => Ok(v),
-        Got::Forbidden => Err(FetchError::Rejected(401)),
+        Got::Forbidden(s) => Err(FetchError::Rejected(s)),
     }
 }
 
@@ -112,6 +115,6 @@ pub async fn get_required_with<T: DeserializeOwned>(url: &str, auth: Auth<'_>, q
 pub async fn get_required<T: DeserializeOwned>(url: &str, key: &SecretKey, query: &[(&str, &str)]) -> Result<T, FetchError> {
     match get(url, key, query).await? {
         Got::Ok(v) => Ok(v),
-        Got::Forbidden => Err(FetchError::Rejected(401)),
+        Got::Forbidden(s) => Err(FetchError::Rejected(s)),
     }
 }

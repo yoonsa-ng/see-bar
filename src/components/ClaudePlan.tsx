@@ -32,9 +32,10 @@ function useClaudePlan() {
 function when(iso: string): string {
   const d = new Date(iso);
   const sameDay = d.toDateString() === new Date().toDateString();
-  return sameDay
-    ? d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
-    : d.toLocaleDateString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+  if (sameDay) return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  // A weekday alone would be ambiguous a week or more out (monthly limits).
+  if (d.getTime() - Date.now() > 6 * 86400_000) return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return d.toLocaleDateString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 }
 
 export function Window({ label, w }: { label: string; w: PlanWindow | null }) {

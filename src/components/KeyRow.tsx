@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { errorText, ipc, type KeyRow as Row, type UsageSummary } from "../lib/ipc";
-import { addedOn, ago, classNote, CREDITS, mask, money, usesAdminKey, utcDay } from "../lib/format";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { errorText, ipc, type KeyRow as Row, type Spend, type UsageSummary } from "../lib/ipc";
+import { addedOn, ago, classNote, CREDITS, mask, money, openCodeId, usesAdminKey, utcDay } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
 import { CopyIcon } from "./Icons";
+import { Limits, SpendFigures, totals, windowLabel } from "./PlanRows";
 import { AdminKey, AlertThreshold, HelloSwitch, ManualBalance, Sparkline } from "./KeyExtras";
 
 /** Copy feedback for this row: seconds until the clipboard clears, or "never". */
@@ -17,6 +18,8 @@ interface Props {
   /** True while a refresh of this row is in flight. */
   refreshing: boolean;
   onRefresh: () => void;
+  /** The OpenCode row's spend, when it is on the panel. */
+  openCode: Spend[] | null;
   onToggle: () => void;
   onChanged: (row: Row) => void;
   onRemoved: (id: number) => void;
@@ -24,7 +27,10 @@ interface Props {
   dragHandle?: React.ReactNode;
 }
 
-export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRefresh, onToggle, onChanged, onRemoved, dragHandle }: Props) {
+export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRefresh, openCode, onToggle, onChanged, onRemoved, dragHandle }: Props) {
+  const mine = openCode?.filter((s) => s.provider === openCodeId(row.providerId)) ?? [];
+  const via = mine.length > 0 ? totals(mine) : null;
+  const isPlan = row.providerClass === "P";
   const [editing, setEditing] = useState(false);
   const [label, setLabel] = useState(row.label);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -124,7 +130,7 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
               </span>
             )}
           </span>
-          <Figures row={row} />
+          <Figures row={row} via={via} />
         </button>
         <button
           className="icon-btn copy-btn"
@@ -195,6 +201,16 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
                 <dd>{classNote[row.providerClass] ?? row.providerClass}</dd>
               </>
             )}
+            {via && (
+              <>
+                <dt>Via OpenCode</dt>
+                <dd>
+                  {money(via.days30)}
+                  <span className="prov-tag derived">estimate</span>
+                  <span className="sub"> in 30 days, {money(via.days7)} in 7. Only counts use through OpenCode on this PC.</span>
+                </dd>
+              </>
+            )}
             <dt>Protection</dt>
             <dd>
               <HelloSwitch row={row} onChanged={onChanged} />
@@ -203,7 +219,7 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
               <AdminKey row={row} onChanged={onChanged} />
             ) : null}
             {!row.tracked && <ManualBalance row={row} onChanged={onChanged} />}
-            {(row.usage || row.tracked) && <AlertThreshold row={row} onChanged={onChanged} />}
+            {(row.usage || row.tracked) && !isPlan && <AlertThreshold row={row} onChanged={onChanged} />}
             {row.customBaseUrl && (
               <>
                 <dt>Base URL</dt>
@@ -214,7 +230,7 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
             <dd>{addedOn(row.createdAt)}</dd>
           </dl>
 
-          {row.usage && <Sparkline row={row} />}
+          {row.usage && !isPlan && <Sparkline row={row} />}
 
           {error && <p className="error" role="alert">{error}</p>}
 
@@ -276,8 +292,12 @@ function leftValue(u: UsageSummary): string {
   return money(u.left, u.currency);
 }
 
-function Figures({ row }: { row: Row }) {
+function Figures({ row, via }: { row: Row; via: { days7: number; days30: number } | null }) {
   const u = row.usage;
+  if (u && u.limits.length > 0) return <Limits limits={u.limits} stale={row.lastError !== null} />;
+  if (row.providerClass === "P") return null;
+  // No billing API and no balance entered: OpenCode's estimate beats a dash.
+  if (!row.tracked && !u && via) return <SpendFigures {...via} title="Estimated by OpenCode, for what you did in it on this PC" />;
   if (!row.tracked && !u) {
     return (
       <span className="figures" title="No live figures — enter a balance in the detail view">
@@ -336,7 +356,20 @@ function UsageDetail({ row, refreshing, onRefresh }: { row: Row; refreshing: boo
   const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   return (
     <>
-      {u && (
+      {u && u.limits.length > 0 && (
+        <>
+          {u.limits.map((l) => (
+            <Fragment key={l.window}>
+              <dt>{windowLabel(l.window)[0].toUpperCase() + windowLabel(l.window).slice(1)}</dt>
+              <dd>
+                {l.usedPct === null ? "—" : `${Math.round(l.usedPct)}% used`}
+                {l.resetsAt && <span className="sub"> resets {new Date(l.resetsAt).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>}
+              </dd>
+            </Fragment>
+          ))}
+        </>
+      )}
+      {u && u.limits.length === 0 && (
         <>
           <dt>{u.leftKind === "limit" && c !== CREDITS ? "Cap left" : u.leftKind === "budget" ? "Spent" : "Left"}</dt>
           <dd>

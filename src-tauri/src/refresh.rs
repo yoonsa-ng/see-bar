@@ -1,7 +1,8 @@
 //! The refresh engine: on start, on a settings interval, on panel
 //! expand when data is >15 min old, and on demand. Runs whether or not the
 //! vault is unlocked: each key is decrypted just for its call
-//! and wiped right after. The Antigravity row keeps the same times. Nothing polls while the app is closed.
+//! and wiped right after. The plan rows keep the same times. Nothing polls while
+//! the app is closed.
 
 use crate::commands::AppState;
 use crate::db::{keys, snapshots};
@@ -77,13 +78,13 @@ pub fn is_running() -> bool {
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        tokio::join!(async { drop(run(&app, None, None).await) }, crate::antigravity::check(&app, None));
+        tokio::join!(async { drop(run(&app, None, None).await) }, crate::plans::check_all(&app, None));
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
             let minutes = settings::load(&app.state::<AppState>().conn()).refresh_minutes;
             if minutes > 0 {
                 let age = Some(i64::from(minutes) * 60);
-                tokio::join!(async { drop(run(&app, age, None).await) }, crate::antigravity::check(&app, age));
+                tokio::join!(async { drop(run(&app, age, None).await) }, crate::plans::check_all(&app, age));
             }
         }
     });

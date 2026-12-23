@@ -19,10 +19,13 @@ export const classNote: Record<string, string> = {
   A: "Reports usage directly",
   "A*": "Usage needs a separate admin key",
   B: "Balance only — weekly use is derived",
-  "B/C": "Balance where exposed, else manual",
+  P: "Reports plan limits — 5-hour, weekly",
   C: "No billing API — manual balance",
-  "C*": "Capabilities not yet known",
 };
+
+/** OpenCode's name for a provider, where it differs from See Bar's. */
+const OPENCODE_IDS: Record<string, string> = { together: "togetherai", fireworks: "fireworks-ai" };
+export const openCodeId = (providerId: string) => OPENCODE_IDS[providerId] ?? providerId;
 
 /** Providers that bill in credits rather than money (ElevenLabs). */
 export const CREDITS = "credits";

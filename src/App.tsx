@@ -1,4 +1,4 @@
-import { AntigravityCard } from "./components/Antigravity";
+import { PlanRows, usePlanRow } from "./components/PlanRows";
 import { ClaudePlanCard } from "./components/ClaudePlan";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -19,6 +19,7 @@ const COLLAPSE_DELAY_MS = 450;
 
 export default function App() {
   const [keys, setKeys] = useState<Row[] | null>(null);
+  const openCode = usePlanRow("opencode");
   const [providers, setProviders] = useState<Provider[]>([]);
   const [panel, setPanel] = useState<PanelState | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
@@ -225,7 +226,7 @@ export default function App() {
         {error && <p className="error pad" role="alert">{error}</p>}
 
         <ClaudePlanCard />
-        <AntigravityCard />
+        <PlanRows />
 
         {keys && keys.length === 0 && (
           <div className="empty">
@@ -251,6 +252,7 @@ export default function App() {
                 copy={copyStateFor(k.id)}
                 onCopy={() => copyKey(k.id)}
                 refreshing={activeRow === k.id}
+                openCode={openCode?.shown ? openCode.spend : null}
                 onRefresh={() => refreshAll([k.id])}
                 onToggle={() => setExpanded(expanded === k.id ? null : k.id)}
                 onChanged={(r) => setKeys((ks) => ks!.map((x) => (x.id === r.id ? r : x)))}

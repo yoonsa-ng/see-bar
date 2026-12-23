@@ -94,6 +94,8 @@ pub struct Summary {
     /// When the latest snapshot was taken.
     pub as_of: String,
     pub history_since: String,
+    /// Subscription keys: percent-used limits instead of money.
+    pub limits: Vec<crate::plans::Limit>,
     pub note: Option<String>,
 }
 
@@ -238,6 +240,7 @@ pub fn summary(conn: &Connection, key_id: i64, now: DateTime<Utc>, ctx: KeyCtx) 
         low,
         as_of: latest.ts,
         history_since: first,
+        limits: w.limits.clone(),
         note: w.note.clone(),
     }))
 }

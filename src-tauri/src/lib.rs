@@ -1,12 +1,12 @@
 mod alerts;
-mod antigravity;
 pub mod claude_plan;
 mod clipboard;
 mod commands;
 pub mod db;
 pub mod error;
 mod hello;
-pub mod providers;
+pub mod plans;
+mod providers;
 mod refresh;
 mod session;
 mod settings;
@@ -124,9 +124,9 @@ pub fn run() {
             commands::claude_plan_disconnect,
             commands::claude_plan_show,
             commands::open_claude_usage,
-            commands::antigravity,
-            commands::antigravity_show,
-            commands::antigravity_check,
+            commands::plan_row,
+            commands::plan_row_show,
+            commands::plan_row_check,
         ])
         .build(tauri::generate_context!())
         .expect("error while building See Bar");

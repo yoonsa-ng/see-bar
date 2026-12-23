@@ -6,9 +6,11 @@ mod admin;
 mod aimlapi;
 mod anthropic;
 mod deepseek;
-mod http;
-mod openai;
 mod elevenlabs;
+mod http;
+mod minimax;
+mod openai;
+mod opencode_go;
 mod openrouter;
 mod xai;
 #[cfg(test)]
@@ -16,6 +18,7 @@ pub(crate) mod testserver;
 
 pub use http::FetchError;
 
+use crate::plans::Limit;
 use crate::vault::SecretKey;
 use chrono::{DateTime, Datelike, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -57,6 +60,9 @@ pub struct UsageWindow {
     pub complete_through: Option<String>,
     pub limit: Option<f64>,
     pub limit_reset: Option<String>,
+    /// Subscription keys: percent-used limits instead of money.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<Limit>,
     /// Shown in the detail view, e.g. why a window is missing.
     pub note: Option<String>,
 }
@@ -66,6 +72,19 @@ pub struct Reading {
     pub balance: Option<f64>,
     pub currency: String,
     pub window: UsageWindow,
+}
+
+/// A subscription's limits; none at all is an answer we can't read.
+fn plan_reading<const N: usize>(limits: [Option<Limit>; N], host: &str) -> Result<Reading, FetchError> {
+    let limits: Vec<Limit> = limits.into_iter().flatten().collect();
+    if limits.is_empty() {
+        return Err(FetchError::Parse(host.into()));
+    }
+    Ok(Reading {
+        balance: None,
+        currency: "USD".into(),
+        window: UsageWindow { left_kind: LeftKind::None, limits, ..Default::default() },
+    })
 }
 
 /// The adapter interface. One `fetch` both validates the key and
@@ -79,7 +98,10 @@ pub trait Adapter {
 /// Providers with a live adapter. OpenAI and Anthropic report usage only to
 /// an admin key: those rows are tracked once one is vaulted.
 pub fn supports(provider_id: &str) -> bool {
-    matches!(provider_id, "openrouter" | "aimlapi" | "deepseek" | "openai" | "anthropic" | "xai" | "elevenlabs")
+    matches!(
+        provider_id,
+        "openrouter" | "aimlapi" | "deepseek" | "openai" | "anthropic" | "xai" | "elevenlabs" | "opencode-go" | "minimax"
+    )
 }
 
 /// Usage for this provider is read with a separate admin key.
@@ -97,6 +119,8 @@ pub async fn fetch(provider_id: &str, key: &SecretKey) -> Result<Reading, FetchE
         "anthropic" => anthropic::Anthropic::fetch(&origin(anthropic::Anthropic::ORIGIN), key).await,
         "xai" => xai::Xai::fetch(&origin(xai::Xai::ORIGIN), key).await,
         "elevenlabs" => elevenlabs::ElevenLabs::fetch(&origin(elevenlabs::ElevenLabs::ORIGIN), key).await,
+        "opencode-go" => opencode_go::OpenCodeGo::fetch(&origin(opencode_go::OpenCodeGo::ORIGIN), key).await,
+        "minimax" => minimax::MiniMax::fetch(&origin(minimax::MiniMax::ORIGIN), key).await,
         _ => Err(FetchError::Unsupported),
     }
 }

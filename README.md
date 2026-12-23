@@ -16,8 +16,8 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
 ## What it does
 
 - **Shows what is left.** Each API key gets a row with its balance or limit and its use over the last 7 days.
-- **Shows your plan limits.** Claude (Pro / Max) and Antigravity rows show the 5-hour and weekly limits, with reset
-  times. No key needed.
+- **Shows your plan limits.** Claude (Pro / Max), Antigravity, Codex and GitHub Copilot rows show how much is used and
+  when it resets. No key needed.
 - **Keeps your keys.** Keys are encrypted on your PC. Copying or revealing one asks for Windows Hello.
 - **Stays out of the way.** It reserves its own strip, so maximized windows stop beside it. It can also fold into a thin
   tab, or hide in the tray.
@@ -29,6 +29,11 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
 | --- | --- | --- |
 | Claude plan (Pro / Max) | 5-hour and weekly limits | Claude Code (desktop app or terminal) |
 | Antigravity plan | 5-hour and weekly limits | The Antigravity CLI (`agy`), signed in |
+| Codex (ChatGPT plan) | The limits your plan has, such as 5-hour and weekly | The Codex app or CLI, signed in with ChatGPT |
+| GitHub Copilot | This month's allowance | The Copilot CLI, signed in |
+| OpenCode | Estimated spend per model, 7 and 30 days | OpenCode |
+| OpenCode Go | 5-hour, weekly and monthly limits | The Go API key |
+| MiniMax M Plan / Token Plan | 5-hour and weekly limits | The plan's API key, not a pay-as-you-go one |
 | OpenRouter, AI/ML API | Balance or limit, and use | The API key |
 | DeepSeek, ElevenLabs | Balance; use is worked out from its changes | The API key |
 | OpenAI, Anthropic, xAI | Your organization's spend | A separate admin key |
@@ -39,8 +44,11 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
 - **Claude:** See Bar adds a small plugin to Claude Code (`~/.claude/skills/see-bar-usage`). After each reply it passes
   your limits to the bar. It starts with new Claude Code sessions. **Disconnect Claude Code** in the row removes it; do
   that before uninstalling.
-- **Antigravity:** See Bar runs the official CLI's own usage command (`agy -p "/usage"`), which spends no quota. Sign
-  in to the CLI with the same Google account as the Antigravity app.
+- **Antigravity, Codex and Copilot:** See Bar asks each tool's own official program (`agy -p "/usage"`,
+  `codex app-server`, `copilot --headless`) for your limits. That spends no quota, and See Bar never reads their
+  sign-ins. Sign in to the Antigravity CLI with the same Google account as the Antigravity app.
+- **OpenCode:** See Bar runs `opencode stats`, which adds up OpenCode's own price estimates for its use on this PC. Keys
+  you use in OpenCode show their share too. That includes services with no billing API, such as Meta.
 
 ## Your keys stay on your PC
 
@@ -75,7 +83,7 @@ cd src-tauri; cargo test            # the tests
   resizing your desktop.
 - With Rust's GNU toolchain, build in a path without spaces, or set `CARGO_TARGET_DIR` to one.
 - Debug builds can run beside an installed copy: set `SEE_BAR_DATA_DIR` to an empty folder, and `CLAUDE_CONFIG_DIR` to
-  another one.
+  another one. `SEE_BAR_CLI_DIR` is a folder of stand-ins for the tools above.
 - `cargo run --example seed_fake_keys` adds clearly fake keys to that folder; add `-- --clear` to remove them.
   `SEE_BAR_MOCK_ORIGIN=http://127.0.0.1:<port>` sends provider calls to a local mock server.
 

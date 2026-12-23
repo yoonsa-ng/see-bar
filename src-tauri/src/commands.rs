@@ -3,6 +3,7 @@
 
 use crate::db::{self, catalog, keys};
 use crate::error::{AppError, AppResult};
+use crate::plans::{self, Tool};
 use crate::settings;
 use crate::shell::dock;
 use crate::session;
@@ -448,9 +449,9 @@ pub async fn reveal_key(app: tauri::AppHandle, state: State<'_, AppState>, id: i
 /// Manual refresh: all tracked keys, or just `ids`, regardless of age.
 #[tauri::command]
 pub async fn refresh_keys(app: tauri::AppHandle, ids: Option<Vec<i64>>) -> AppResult<usize> {
-    // "Refresh all" covers the Antigravity row too, side by side with the keys.
+    // "Refresh all" covers the plan rows too, side by side with the keys.
     if ids.is_none() {
-        check_antigravity(&app, None);
+        check_plans(&app, None);
     }
     crate::refresh::run(&app, None, ids).await
 }
@@ -458,7 +459,7 @@ pub async fn refresh_keys(app: tauri::AppHandle, ids: Option<Vec<i64>>) -> AppRe
 /// On panel expand: only rows older than 15 minutes.
 #[tauri::command]
 pub async fn refresh_stale(app: tauri::AppHandle) -> AppResult<usize> {
-    check_antigravity(&app, Some(crate::refresh::STALE_ON_EXPAND_SECS));
+    check_plans(&app, Some(crate::refresh::STALE_ON_EXPAND_SECS));
     crate::refresh::run(&app, Some(crate::refresh::STALE_ON_EXPAND_SECS), None).await
 }
 
@@ -631,36 +632,40 @@ pub fn claude_plan_show(state: State<'_, AppState>, shown: bool) -> AppResult<Cl
     claude_plan_state(&state, link)
 }
 
-// ---- Antigravity usage --------------------------------------------
+// ---- Plan and spend rows (no key) ------------------------------------
 
-fn check_antigravity(app: &tauri::AppHandle, max_age_secs: Option<i64>) {
+fn check_plans(app: &tauri::AppHandle, max_age_secs: Option<i64>) {
     let app = app.clone();
-    tauri::async_runtime::spawn(async move { crate::antigravity::check(&app, max_age_secs).await });
+    tauri::async_runtime::spawn(async move { plans::check_all(&app, max_age_secs).await });
+}
+
+fn check_plan(app: tauri::AppHandle, tool: Tool) {
+    tauri::async_runtime::spawn(async move { plans::check(&app, tool, None).await });
 }
 
 #[tauri::command]
-pub fn antigravity(state: State<'_, AppState>) -> AppResult<crate::antigravity::State> {
-    crate::antigravity::state(&state.conn())
+pub fn plan_row(state: State<'_, AppState>, tool: Tool) -> AppResult<plans::State> {
+    plans::state(&state.conn(), tool)
 }
 
-/// Adds the Antigravity row (and checks at once), or removes it.
+/// Adds a tool's row (and checks it at once), or removes it.
 #[tauri::command]
-pub fn antigravity_show(app: tauri::AppHandle, state: State<'_, AppState>, shown: bool) -> AppResult<crate::antigravity::State> {
+pub fn plan_row_show(app: tauri::AppHandle, state: State<'_, AppState>, tool: Tool, shown: bool) -> AppResult<plans::State> {
     let now = {
         let conn = state.conn();
-        crate::antigravity::set_shown(&conn, shown)?;
-        crate::antigravity::state(&conn)?
+        plans::set_shown(&conn, tool, shown)?;
+        plans::state(&conn, tool)?
     };
     if shown {
-        check_antigravity(&app, None);
+        check_plan(app, tool);
     }
     Ok(now)
 }
 
-/// "Check now" in the row's details.
+/// "Check now" in a row's details.
 #[tauri::command]
-pub fn antigravity_check(app: tauri::AppHandle) {
-    check_antigravity(&app, None);
+pub fn plan_row_check(app: tauri::AppHandle, tool: Tool) {
+    check_plan(app, tool);
 }
 
 const USAGE_WINDOW: &str = "claude-usage";

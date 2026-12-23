@@ -48,7 +48,7 @@ impl Adapter for OpenRouter {
             // Uncapped key: the account balance, if this key may see it.
             match http::get::<Envelope<Credits>>(&format!("{origin}/api/v1/credits"), key, &[]).await {
                 Ok(Got::Ok(c)) => (Some(c.data.total_credits - c.data.total_usage), LeftKind::Balance, None),
-                Ok(Got::Forbidden) | Err(_) => (
+                Ok(Got::Forbidden(_)) | Err(_) => (
                     None,
                     LeftKind::None,
                     Some("No spending cap on this key, and OpenRouter shows the account balance only to a management key.".to_owned()),

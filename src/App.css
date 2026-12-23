@@ -291,13 +291,19 @@ select:focus { border-color: var(--accent); outline: none; }
 .plan-win.warm .plan-bar > span { background: var(--warn); }
 .plan-win.hot .plan-bar > span { background: var(--danger); }
 .sub.small { font-size: 0.72rem; }
-.plan-card .sub { color: var(--faint); }
+.plan-card .sub, .plan-win .sub { color: var(--faint); }
 
 .plan-extra { display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; padding: 0 1rem 0.6rem 4rem; }
 /* Two groups stack: same column widths, so they line up. */
-.antigravity .plan-win { min-width: 4.7rem; }
-.antigravity .plan-win:last-child { min-width: 5.8rem; }
+.tool-row .plan-win { min-width: 4.7rem; }
+.tool-row .plan-win:last-child { min-width: 5.8rem; }
 .plan-card .sub.warn-text { color: var(--warn); }
+.figures.limits.stale .plan-win { opacity: 0.6; }
+.detail .figures.limits { margin-bottom: 0.6rem; }
+.spend { width: 100%; border-collapse: collapse; font-size: 0.8rem; margin-bottom: 0.6rem; }
+.spend th { font-weight: 400; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--faint); }
+.spend th, .spend td { text-align: right; padding: 0.2rem 0 0.2rem 0.7rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.spend th:first-child, .spend td:first-child { text-align: left; padding-left: 0; white-space: normal; overflow-wrap: anywhere; }
 
 .plan-card .usage-btn { margin-right: 0.6rem; flex: none; white-space: nowrap; }
 .plan-card .usage-btn.compact { font-size: 1.05rem; line-height: 1; padding: 0.4rem 0.55rem; }
