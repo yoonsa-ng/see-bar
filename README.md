@@ -5,6 +5,9 @@
 <p align="center"><b>Your AI usage and API keys, in a bar on the left edge of your screen.</b><br>
 For Windows 10 and 11.</p>
 
+<p align="center"><i>Every time I needed an API key, I had forgotten where I saved it. I cursed. Many, many times.<br>
+Hence the name. (Korean speakers, say it out loud.)</i></p>
+
 <p align="center"><a href="../../releases/latest"><b>Download</b></a></p>
 
 <p align="center"><img src="docs/panel.png" alt="The See Bar panel: Antigravity limits at the top, then a list of API keys with what is left and what was used in 7 days" width="360"></p>
