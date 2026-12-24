@@ -9,8 +9,10 @@
 //! Shell replacements such as WinRust don't take AppBars. There the panel
 //! fits itself between the edges their bar keeps free, and doesn't raise itself
 //! again, so the bar and its menus stay over it. Nobody reports fullscreen
-//! apps there either, so the watchdog looks for them.
+//! apps there either, so the watchdog looks for them. `fit` keeps maximized
+//! windows beside the panel.
 
+use super::fit;
 use serde::Serialize;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
@@ -88,6 +90,9 @@ fn is_fullscreen(win: Rect, mon: Rect, framed_max: bool, class: &str) -> bool {
     let covers = win.0 <= mon.0 && win.1 <= mon.1 && win.2 >= mon.2 && win.3 >= mon.3;
     covers && !framed_max && !["Progman", "WorkerW", "RustExplorer", "Shell_TrayWnd"].contains(&class)
 }
+
+#[cfg(windows)]
+pub use win::{is_fullscreen_window, primary_rects};
 
 static DOCK: Mutex<Option<Dock>> = Mutex::new(None);
 // Read from the subclass proc and the panic hook without the lock.
@@ -178,6 +183,7 @@ pub fn set_visible(visible: bool) {
 fn remove_locked(d: &mut Dock) {
     win::remove(d.hwnd);
     d.last_reserved = None;
+    fit::set(None);
 }
 
 /// Releases the strip (hide, quit, exit).
@@ -237,10 +243,14 @@ pub fn check() {
 /// window's own thread (and with it the web view) is only woken when something
 /// moved, while a lost strip is being won back, and once a minute regardless.
 pub fn spawn_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    #[cfg(windows)]
+    fit::spawn();
     std::thread::spawn(move || {
         let mut last = None;
         for round in 0u32.. {
             std::thread::sleep(std::time::Duration::from_secs(2));
+            #[cfg(windows)]
+            fit::check();
             let now = win::scene();
             if !needs_check(last.as_ref(), &now, MISSED.load(Ordering::SeqCst), round) {
                 continue;
@@ -350,6 +360,27 @@ mod win {
     /// the panel topmost again unless owned windows are left out.
     const STAY: SET_WINDOW_POS_FLAGS = SET_WINDOW_POS_FLAGS(SWP_NOACTIVATE.0 | SWP_NOOWNERZORDER.0);
 
+    /// `primary` as plain numbers: monitor, work area, scale.
+    pub fn primary_rects() -> (Rect, Rect, f64) {
+        let (mon, work, scale) = primary();
+        (tuple(mon), tuple(work), scale)
+    }
+
+    fn tuple(r: RECT) -> Rect {
+        (r.left, r.top, r.right, r.bottom)
+    }
+
+    /// `is_fullscreen` for window `h` at `r`.
+    pub fn is_fullscreen_window(h: HWND, r: Rect, mon: Rect) -> bool {
+        unsafe {
+            let caption = WS_CAPTION.0 as isize;
+            let framed_max = IsZoomed(h).as_bool() && GetWindowLongPtrW(h, GWL_STYLE) & caption == caption;
+            let mut name = [0u16; 64];
+            let n = GetClassNameW(h, &mut name).max(0) as usize;
+            is_fullscreen(r, mon, framed_max, &String::from_utf16_lossy(&name[..n]))
+        }
+    }
+
     fn is_topmost(h: HWND) -> bool {
         unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0 }
     }
@@ -379,12 +410,7 @@ mod win {
             if GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize != 0 {
                 return false;
             }
-            let caption = WS_CAPTION.0 as isize;
-            let framed_max = IsZoomed(h).as_bool() && GetWindowLongPtrW(h, GWL_STYLE) & caption == caption;
-            let mut name = [0u16; 64];
-            let n = GetClassNameW(h, &mut name).max(0) as usize;
-            let t = |r: RECT| (r.left, r.top, r.right, r.bottom);
-            is_fullscreen(t(r), t(mon), framed_max, &String::from_utf16_lossy(&name[..n]))
+            is_fullscreen_window(h, tuple(r), tuple(mon))
         }
     }
 
@@ -395,13 +421,12 @@ mod win {
             if !IsWindowVisible(h).as_bool() {
                 return s;
             }
-            let t = |r: RECT| (r.left, r.top, r.right, r.bottom);
             let mut r = RECT::default();
             let _ = GetWindowRect(h, &mut r);
-            let (mon, work, scale) = primary();
+            let (mon, work, scale) = primary_rects();
             s.shown = true;
             s.topmost = is_topmost(h);
-            (s.panel, s.monitor, s.work, s.dpi) = (t(r), t(mon), t(work), (scale * 96.0).round() as u32);
+            (s.panel, s.monitor, s.work, s.dpi) = (tuple(r), mon, work, (scale * 96.0).round() as u32);
         }
         // As an AppBar, the shell tells us about fullscreen apps itself.
         s.fullscreen = !s.registered && fullscreen_in_front();
@@ -456,9 +481,13 @@ mod win {
             let registered = REGISTERED.load(Ordering::SeqCst);
             match d.last_reserved {
                 _ if !registered => {
-                    let t = |r: RECT| (r.left, r.top, r.right, r.bottom);
-                    let (left, top, right, bottom) = unreserved(t(mon), t(work), has_shell_bar(), reserve_px);
+                    let has_bar = has_shell_bar();
+                    let (left, top, right, bottom) = unreserved(tuple(mon), tuple(work), has_bar, reserve_px);
                     rc = RECT { left, top, right, bottom };
+                    // Without a bar, a shell is just starting up: wait and see.
+                    if has_bar {
+                        fit::set(Some(fit::Strip { edge: left, width: reserve_px }));
+                    }
                 }
                 Some((w, granted)) if !force && w == wanted => {
                     rc = RECT { left: granted.0, top: granted.1, right: granted.2, bottom: granted.3 };
@@ -473,6 +502,9 @@ mod win {
                     rc = abd.rc;
                     d.last_reserved = Some((wanted, (rc.left, rc.top, rc.right, rc.bottom)));
                 }
+            }
+            if registered {
+                fit::set(None);
             }
             // Without AppBars the watchdog comes by every 2 s: raising the
             // panel each time would cover the shell's own menus.

@@ -1,6 +1,7 @@
 //! The resident shell: docking, tray, show/hide/quit.
 
 pub mod dock;
+mod fit;
 pub mod tray;
 pub mod webview;
 
