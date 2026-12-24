@@ -53,7 +53,7 @@ pub fn find(id: &str) -> Option<&'static Provider> {
     CATALOG.iter().find(|p| p.id == id)
 }
 
-/// The provider's OpenAI-style chat API, for the local API. None for keys that
+/// The provider's OpenAI-style chat API, for API Relay. None for keys that
 /// don't chat, and for plan keys: those are sold for the provider's own tools.
 pub fn chat_base(id: &str) -> Option<&'static str> {
     Some(match id {

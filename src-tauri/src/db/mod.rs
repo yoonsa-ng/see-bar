@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/004_bound.sql"),
     include_str!("migrations/005_logo.sql"),
     include_str!("migrations/006_routes.sql"),
+    include_str!("migrations/007_relay_spend.sql"),
 ];
 
 /// `%LOCALAPPDATA%\ng.yoonsa.seebar\`. Local-only,

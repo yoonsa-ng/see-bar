@@ -12,7 +12,7 @@ export interface Provider {
   needsAdminKey: boolean;
   /** Has a live adapter: checked on add, refreshed automatically. */
   tracked: boolean;
-  /** Its keys can answer through the local API. */
+  /** Its keys can answer through API Relay. */
   chat: boolean;
 }
 
@@ -201,7 +201,7 @@ export const ipc = {
   planRowShow: (tool: PlanTool, shown: boolean) => invoke<PlanRowState>("plan_row_show", { tool, shown }),
   planRowCheck: (tool: PlanTool) => invoke<void>("plan_row_check", { tool }),
   localApi: () => invoke<ApiStatus>("local_api"),
-  localApiSet: (enabled: boolean, port: number, busyToo: boolean) => invoke<ApiStatus>("local_api_set", { enabled, port, busyToo }),
+  localApiSet: (s: Pick<ApiStatus, "enabled" | "port" | "busyToo" | "lan">) => invoke<ApiStatus>("local_api_set", s),
   /** Saves the whole order; also gives every step a fresh try. */
   localApiOrder: (steps: NewStep[]) => invoke<ApiStatus>("local_api_order", { steps }),
   localApiCopyPassword: () => invoke<CopyResult>("local_api_copy_password"),
@@ -221,7 +221,7 @@ export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : "Something went wrong.";
 }
 
-/** The local API: one key and model in the order apps are served from. */
+/** API Relay: one key and model in the order apps are served from. */
 export interface NewStep {
   keyId: number;
   model: string;
@@ -245,9 +245,14 @@ export interface ApiStatus {
   error: string | null;
   port: number;
   address: string;
+  /** Other PCs on the user's network may use it. */
+  lan: boolean;
+  lanAddresses: { url: string; tailscale: boolean }[];
   model: string;
   busyToo: boolean;
   steps: ApiStep[];
+  /** What went through it in the last 7 days, by model. */
+  week: { providerName: string; model: string; replies: number; unpriced: number; usd: number; estimated: boolean }[];
 }
 
 /** Rows that need no key, read from each tool's own program. */

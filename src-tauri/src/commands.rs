@@ -44,7 +44,7 @@ pub struct ProviderInfo {
     provider: catalog::Provider,
     /// Has a live adapter: keys are checked on add and refreshed.
     tracked: bool,
-    /// Its keys can answer through the local API.
+    /// Its keys can answer through API Relay.
     chat: bool,
 }
 
@@ -794,7 +794,7 @@ fn browse(url: &str) -> AppResult<()> {
     if r.0 as usize > 32 { Ok(()) } else { Err(AppError::Invalid("Windows couldn't open your browser.".into())) }
 }
 
-// ---- The local API -----------------------------------------------------
+// ---- API Relay -----------------------------------------------------
 
 #[tauri::command]
 pub async fn local_api(app: tauri::AppHandle) -> AppResult<gateway::Status> {
@@ -802,11 +802,18 @@ pub async fn local_api(app: tauri::AppHandle) -> AppResult<gateway::Status> {
 }
 
 #[tauri::command]
-pub async fn local_api_set(app: tauri::AppHandle, state: State<'_, AppState>, enabled: bool, port: u16, busy_too: bool) -> AppResult<gateway::Status> {
+pub async fn local_api_set(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+    port: u16,
+    busy_too: bool,
+    lan: bool,
+) -> AppResult<gateway::Status> {
     {
         let conn = state.conn();
         let mut c = gateway::config::load(&conn);
-        (c.enabled, c.port, c.busy_too) = (enabled, port, busy_too);
+        (c.enabled, c.port, c.busy_too, c.lan) = (enabled, port, busy_too, lan);
         gateway::config::save(&conn, &c)?;
     }
     gateway::apply(&app).await?;

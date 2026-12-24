@@ -317,7 +317,17 @@ select:focus { border-color: var(--accent); outline: none; }
 .plan-card .usage-btn.compact { font-size: 1.05rem; line-height: 1; padding: 0.4rem 0.55rem; }
 .error.pad { padding: 0 0.9rem 0.5rem; margin: 0; }
 
-/* The local API's order */
+/* API Relay: its row in the list, and its order */
+.api-row .row-main { min-height: 4.1rem; } /* as tall as a plan row with limits */
+.api-row .sub { color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.api-row .sub.warn-text { color: var(--warn); }
+.api-row .copied-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.api-copy { display: flex; align-items: center; margin-right: 0.9rem; flex: none; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); overflow: hidden; }
+.api-copy svg { width: 0.85rem; height: 0.85rem; margin: 0 0.15rem 0 0.35rem; }
+.api-copy button { border: 0; background: none; padding: 0.35rem; font-size: 0.74rem; color: var(--text); }
+.api-copy button + button { border-left: 1px solid var(--line); }
+.api-copy button:hover:not(:disabled) { background: var(--line); }
+.api-copy button:focus-visible { outline-offset: -2px; }
 .steps { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); }
 .steps li { display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem 0.35rem 0.45rem 0.65rem; }
 .steps li + li { border-top: 1px solid var(--line); }

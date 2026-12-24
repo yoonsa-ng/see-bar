@@ -28,7 +28,7 @@ interface Props {
   dragHandle?: React.ReactNode;
 }
 
-function ClearsIn({ until }: { until: number }) {
+export function ClearsIn({ until }: { until: number }) {
   return <>clears in {useSecondsLeft(until)}s</>;
 }
 

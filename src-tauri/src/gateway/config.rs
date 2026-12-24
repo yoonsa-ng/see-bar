@@ -1,4 +1,4 @@
-//! What the user set for the local API: on or off, its port and password, and
+//! What the user set for API Relay: on or off, its port and password, and
 //! the order of keys and models. The password is stored DPAPI-encrypted.
 
 use crate::db::{self, catalog};
@@ -21,13 +21,15 @@ pub struct Config {
     pub port: u16,
     /// Also move on when an API is busy or unreachable, not only out of credits.
     pub busy_too: bool,
+    /// Other PCs on the user's own networks may use it too.
+    pub lan: bool,
     /// DPAPI blob, base64.
     password: Option<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { enabled: false, port: DEFAULT_PORT, busy_too: false, password: None }
+        Config { enabled: false, port: DEFAULT_PORT, busy_too: false, lan: false, password: None }
     }
 }
 

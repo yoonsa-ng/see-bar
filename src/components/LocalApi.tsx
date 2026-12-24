@@ -1,9 +1,12 @@
-// The local API: one address for the user's apps, and the order of keys and
+// API Relay: one address for the user's apps, and the order of keys and
 // models behind it. Its password is copied by Rust, like a key.
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { errorText, ipc, type ApiStatus, type ApiStep, type KeyRow, type NewStep } from "../lib/ipc";
-import { OTHER } from "../lib/format";
+import { money, OTHER } from "../lib/format";
+import { CopyIcon } from "./Icons";
+import { ClearsIn, type CopyState } from "./KeyRow";
+import { ProviderMark } from "./ProviderMark";
 
 const asNew = (s: ApiStep): NewStep => ({ keyId: s.keyId, model: s.model, baseUrl: s.baseUrl });
 
@@ -15,7 +18,161 @@ function stateText(s: ApiStep): string | null {
   return s.last ? "Answered last" : null;
 }
 
-export function LocalApi() {
+const WHAT =
+  "One address and key that all your AI apps can share. See Bar sends each request to your first model, and moves to the next when its credits run out.";
+
+/** The week's total. Null when nothing that went through has a known cost. */
+function weekOf(api: ApiStatus) {
+  const sum = (f: (w: ApiStatus["week"][number]) => number) => api.week.reduce((n, w) => n + f(w), 0);
+  const [replies, unpriced] = [sum((w) => w.replies), sum((w) => w.unpriced)];
+  return {
+    usd: replies > 0 && unpriced === replies ? null : sum((w) => w.usd),
+    // Some of it is worked out from list prices, or missing.
+    about: unpriced > 0 || api.week.some((w) => w.estimated),
+    title: `What went through API Relay in the last 7 days: ${replies} ${replies === 1 ? "reply" : "replies"}${unpriced ? `, ${unpriced} without a known cost` : ""}. ≈ means some of it is estimated or unknown.`,
+  };
+}
+
+/** Between the plans and the keys: "+ API Relay" until it is set up, then what it is doing. */
+export function LocalApiRow({ open, stamp, unlocked, copy, onCopyKey, onCopyUrl }: {
+  open: () => void;
+  stamp: string;
+  unlocked: boolean;
+  /** The password is on the clipboard. */
+  copy: CopyState;
+  onCopyKey: () => Promise<void>;
+  onCopyUrl: () => void;
+}) {
+  const [api, setApi] = useState<ApiStatus | null>(null);
+  const [urlCopied, setUrlCopied] = useState<string | null>(null);
+  const [copying, setCopying] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (!urlCopied) return;
+    const t = window.setTimeout(() => setUrlCopied(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [urlCopied]);
+  // `stamp` changes when a sheet closes or a key goes: both can change the order.
+  useEffect(() => {
+    const load = () => ipc.localApi().then(setApi).catch(() => {});
+    const onVisible = () => document.visibilityState === "visible" && load();
+    load();
+    document.addEventListener("visibilitychange", onVisible);
+    const uns = [listen("local-api-changed", load), listen("lock-changed", load)];
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      uns.forEach((u) => u.then((f) => f()));
+    };
+  }, [stamp]);
+
+  if (!api) return null;
+  const fresh = !api.enabled && api.steps.length === 0;
+  const next = api.steps.find((s) => s.state === "ready");
+  const [text, tone] = fresh
+    ? ["One address for all your apps", ""]
+    : api.error
+      ? ["Not running. Click to see why.", "warn"]
+      : api.enabled && api.steps.length === 0
+        ? ["No models yet", "warn"]
+        : api.enabled && !next
+          ? ["No model can answer", "warn"]
+          : [`${api.enabled ? "" : "Off · "}${next ? `${next.providerName} · ${next.model}` : "no model ready"}`, ""];
+  // With other PCs let in, their address works on this PC too.
+  const url = api.lanAddresses.find((a) => !a.tailscale)?.url ?? api.address;
+  const tailnet = api.lanAddresses.find((a) => a.tailscale)?.url;
+  const week = weekOf(api);
+
+  async function copyUrl(url: string, name: string) {
+    setErr(null);
+    try {
+      await navigator.clipboard.writeText(url);
+      onCopyUrl();
+      setUrlCopied(name);
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  }
+  async function copyPassword() {
+    setCopying(true);
+    setErr(null);
+    try {
+      await onCopyKey();
+      setUrlCopied(null);
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setCopying(false);
+    }
+  }
+
+  return (
+    <section className={`row api-row${copy || urlCopied ? " copied" : ""}`} aria-label="API Relay">
+      <div className="row-line">
+        <button className="row-main" onClick={open} title={next && !fresh ? `${WHAT}\n\nNext to answer: ${next.providerName} · ${next.model}` : WHAT}>
+          <ProviderMark id="see-bar" name="See Bar" />
+          <span className="row-text">
+            <span className="row-top">
+              <strong>{fresh ? "+ API Relay" : "API Relay"}</strong>
+              {!fresh && <span className={`dot ${tone || (api.enabled ? "unlocked" : "locked")}`} />}
+            </span>
+            {copy ? (
+              <span className="copied-note" role="status">
+                Key copied — {copy.until === null ? "stays on clipboard" : <ClearsIn until={copy.until} />}
+              </span>
+            ) : urlCopied ? (
+              <span className="copied-note" role="status">{urlCopied} copied</span>
+            ) : (
+              <span className={`sub small${tone === "warn" ? " warn-text" : ""}`}>{text}</span>
+            )}
+          </span>
+          {!fresh && (
+            <span className="figures" title={week.title}>
+              <span className="fig">
+                <span className="fig-k">7 days{week.about && <span className="prov derived">≈</span>}</span>
+                <span className="fig-v">{money(week.usd)}</span>
+              </span>
+            </span>
+          )}
+        </button>
+        {!fresh && (
+          <span className="api-copy">
+            <CopyIcon />
+            <button onClick={() => copyUrl(url, "URL")} title={`Copy the address: ${url}`} aria-label="Copy API Relay's address">URL</button>
+            {tailnet && (
+              <button onClick={() => copyUrl(tailnet, "Tailnet URL")} title={`Copy the Tailscale address, which is encrypted: ${tailnet}`} aria-label="Copy API Relay's Tailscale address">Tailnet</button>
+            )}
+            <button onClick={copyPassword} disabled={copying}
+              title={unlocked ? "Copy the API key" : "Copy the API key (asks for Windows Hello)"} aria-label="Copy API Relay's key">Key</button>
+          </span>
+        )}
+      </div>
+      {err && <p className="error row-error" role="alert">{err}</p>}
+    </section>
+  );
+}
+
+/** API Relay on its own page, from the row in the list. */
+export function LocalApiSlideOver({ onClose }: { onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="slideover" role="dialog" aria-label="API Relay">
+      <header className="so-head">
+        <h2>API Relay</h2>
+        <button className="btn ghost small" onClick={onClose}>Done</button>
+      </header>
+      <div className="so-body form">
+        <LocalApi titled />
+      </div>
+    </div>
+  );
+}
+
+/** `titled`: the page around it already says what this is. */
+export function LocalApi({ titled = false }: { titled?: boolean }) {
   const [api, setApi] = useState<ApiStatus | null>(null);
   const [keys, setKeys] = useState<KeyRow[]>([]);
   const [adding, setAdding] = useState(false);
@@ -62,8 +219,9 @@ export function LocalApi() {
   if (!api) return err ? <p className="error" role="alert">{err}</p> : null;
   const steps = api.steps.map(asNew);
   const save = (next: NewStep[]) => run(() => ipc.localApiOrder(next));
-  const set = (c: Partial<Pick<ApiStatus, "enabled" | "port" | "busyToo">>) =>
-    run(() => ipc.localApiSet(c.enabled ?? api.enabled, c.port ?? api.port, c.busyToo ?? api.busyToo));
+  const set = (c: Partial<Pick<ApiStatus, "enabled" | "port" | "busyToo" | "lan">>) =>
+    run(() => ipc.localApiSet({ enabled: api.enabled, port: api.port, busyToo: api.busyToo, lan: api.lan, ...c }));
+  const copyAddress = (url: string) => run(async () => { await navigator.clipboard.writeText(url); return "Address copied."; });
   function move(i: number, by: number) {
     const next = [...steps];
     [next[i], next[i + by]] = [next[i + by], next[i]];
@@ -73,7 +231,7 @@ export function LocalApi() {
 
   return (
     <>
-      <h3 className="section">Local API</h3>
+      {!titled && <h3 className="section">API Relay</h3>}
       <label className="toggle">
         <span>
           <span className="toggle-label">One address for your apps</span>
@@ -119,6 +277,22 @@ export function LocalApi() {
 
       {(api.enabled || api.steps.length > 0) && (
         <>
+          {api.week.length > 0 && (
+            <table className="spend" title={weekOf(api).title}>
+              <thead>
+                <tr><th>Model</th><th>Replies</th><th>7 days</th></tr>
+              </thead>
+              <tbody>
+                {api.week.map((w) => (
+                  <tr key={`${w.providerName}/${w.model}`}>
+                    <td><span className="sub">{w.providerName} · </span>{w.model}</td>
+                    <td>{w.replies}</td>
+                    <td>{w.estimated || (w.unpriced > 0 && w.unpriced < w.replies) ? "≈ " : ""}{money(w.unpriced === w.replies ? null : w.usd)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
           <label className="toggle">
             <span>
               <span className="toggle-label">Also move on when one is busy</span>
@@ -126,12 +300,30 @@ export function LocalApi() {
             </span>
             <input type="checkbox" role="switch" checked={api.busyToo} disabled={busy} onChange={(e) => set({ busyToo: e.target.checked })} />
           </label>
+          <label className="toggle">
+            <span>
+              <span className="toggle-label">Let other PCs on my network use it</span>
+              <span className="hint">
+                Only for a network you trust: prompts and the password aren't encrypted on the way, except over Tailscale.
+              </span>
+            </span>
+            <input type="checkbox" role="switch" checked={api.lan} disabled={busy} onChange={(e) => set({ lan: e.target.checked })} />
+          </label>
           <dl className="meta connect">
             <dt>Base URL</dt>
             <dd>
               <span className="mono wrap">{api.address}</span>
-              <button className="link small-link" onClick={() => run(async () => { await navigator.clipboard.writeText(api.address); return "Address copied."; })}>Copy</button>
+              <button className="link small-link" onClick={() => copyAddress(api.address)}>Copy</button>
             </dd>
+            {api.lanAddresses.map((a) => (
+              <Fragment key={a.url}>
+                <dt>{a.tailscale ? "Over Tailscale" : "From other PCs"}</dt>
+                <dd>
+                  <span className="mono wrap">{a.url}</span>
+                  <button className="link small-link" onClick={() => copyAddress(a.url)}>Copy</button>
+                </dd>
+              </Fragment>
+            ))}
             <dt>API key</dt>
             <dd>
               <span className="mono">sb-••••</span>
@@ -154,9 +346,15 @@ export function LocalApi() {
             </dd>
           </dl>
           <p className="hint">
-            For apps that let you set an OpenAI-compatible address. Only programs on this PC can reach it, and any that has
-            this password can spend your credits.
+            For apps that let you set an OpenAI-compatible address. {api.lan ? "Programs on this PC and your network" : "Only programs on this PC"} can
+            reach it, and any that has this password can spend your credits.
           </p>
+          {api.lan && (
+            <p className="hint">
+              Windows may ask once whether to allow See Bar on your network. If another PC can't connect, allow See Bar in
+              Windows Firewall. This PC has to be on, and its address can change when it restarts.
+            </p>
+          )}
         </>
       )}
       {err && <p className="error" role="alert">{err}</p>}

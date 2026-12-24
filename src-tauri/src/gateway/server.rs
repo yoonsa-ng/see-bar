@@ -1,20 +1,24 @@
-//! The local API itself: OpenAI-style chat completions on 127.0.0.1. Each
+//! API Relay itself: OpenAI-style chat completions over HTTP. Each
 //! request goes to the first key and model in the user's order that can take
 //! it. Prompts and answers pass through and are never stored or logged.
 
 use super::config::{self, Route};
+use super::net;
+use super::spend::{self, Meter, Used};
 use super::verdict::{Verdict, judge};
 use crate::error::{AppError, AppResult};
 use crate::vault::SecretKey;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited, combinators::UnsyncBoxBody};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Bytes, Frame, Incoming, SizeHint};
 use hyper::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST, HeaderValue, RETRY_AFTER};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::pin::Pin;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
@@ -49,6 +53,8 @@ pub trait Host: Send + Sync {
     fn switched(&self, from: &[Route], to: &Route);
     /// A step's state changed.
     fn changed(&self);
+    /// A reply is over; `used` is None when the provider didn't say what it took.
+    fn spent(&self, route: &Route, used: Option<Used>);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,6 +67,7 @@ pub struct Gateway {
     pub host: Box<dyn Host>,
     pub password: SecretKey,
     pub busy_too: bool,
+    pub lan: bool,
     pub port: u16,
     marks: Mutex<HashMap<i64, (Why, Instant)>>,
     /// The step that answered last.
@@ -68,8 +75,8 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    pub fn new(host: Box<dyn Host>, password: SecretKey, busy_too: bool, port: u16) -> Gateway {
-        Gateway { host, password, busy_too, port, marks: Mutex::default(), last: Mutex::default() }
+    pub fn new(host: Box<dyn Host>, password: SecretKey, busy_too: bool, lan: bool, port: u16) -> Gateway {
+        Gateway { host, password, busy_too, lan, port, marks: Mutex::default(), last: Mutex::default() }
     }
 
     /// Why a step is being skipped, and for how much longer.
@@ -112,10 +119,13 @@ pub async fn run(listener: TcpListener, gw: Arc<Gateway>) {
         if open.len() >= MAX_CONNECTIONS {
             open.join_next().await;
         }
-        let Ok((stream, _)) = listener.accept().await else {
+        let Ok((stream, peer)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;
         };
+        if !net::may_connect(peer.ip(), gw.lan) {
+            continue;
+        }
         let _ = stream.set_nodelay(true);
         let gw = gw.clone();
         open.spawn(async move {
@@ -152,16 +162,16 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-async fn answer(gw: &Gateway, req: Request<Incoming>) -> Response<Body> {
+async fn answer(gw: &Arc<Gateway>, req: Request<Incoming>) -> Response<Body> {
     // Only requests addressed to this PC: a web page can point its own domain
-    // name at 127.0.0.1.
+    // name at it.
     let host = req.headers().get(HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
-    if !["127.0.0.1", "localhost"].iter().any(|h| host == *h || host == format!("{h}:{}", gw.port)) {
+    if !net::is_our_name(host, gw.port, gw.lan) {
         return refuse(StatusCode::FORBIDDEN, "wrong_host", "Use the address See Bar shows.");
     }
     let sent = req.headers().get(AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.split_once(' '));
     if !sent.is_some_and(|(kind, p)| kind.eq_ignore_ascii_case("bearer") && same(p.trim(), gw.password.expose())) {
-        return refuse(StatusCode::UNAUTHORIZED, "wrong_password", "Use the password from See Bar's settings as the API key.");
+        return refuse(StatusCode::UNAUTHORIZED, "wrong_password", "Use the key from API Relay in See Bar as the API key.");
     }
     let path = req.uri().path().trim_end_matches('/').to_owned();
     let model = json!({ "id": MODEL, "object": "model", "created": 0, "owned_by": "see-bar" });
@@ -181,13 +191,22 @@ async fn answer(gw: &Gateway, req: Request<Incoming>) -> Response<Body> {
                 _ => refuse(StatusCode::BAD_REQUEST, "bad_request", "The request isn't a JSON object."),
             }
         }
-        _ => refuse(StatusCode::NOT_FOUND, "not_found", "See Bar's local API answers /v1/chat/completions and /v1/models."),
+        _ => refuse(StatusCode::NOT_FOUND, "not_found", "API Relay answers /v1/chat/completions and /v1/models."),
     }
+}
+
+/// Whether See Bar must ask for the token counts of a streamed answer: the app
+/// didn't, and this provider only sends them on request.
+fn asks_for_counts(v: &Value, provider: &str) -> bool {
+    v.get("stream").and_then(Value::as_bool) == Some(true)
+        && v.get("stream_options").is_none_or(Value::is_null)
+        && ["openai", "anthropic", "google", "xai", "groq", "together"].contains(&provider)
 }
 
 /// The request as this provider wants it: its model name, and the length limit
 /// under the name it knows.
 fn fitted(v: &Value, provider: &str, model: &str) -> Vec<u8> {
+    let count = asks_for_counts(v, provider);
     let mut v = v.clone();
     if let Some(o) = v.as_object_mut() {
         o.insert("model".into(), model.into());
@@ -198,6 +217,9 @@ fn fitted(v: &Value, provider: &str, model: &str) -> Vec<u8> {
         };
         if let Some(n) = o.shift_remove(from) {
             o.entry(to).or_insert(n);
+        }
+        if count {
+            o.insert("stream_options".into(), json!({ "include_usage": true }));
         }
     }
     v.to_string().into_bytes()
@@ -229,10 +251,10 @@ async fn error_body(mut r: reqwest::Response) -> Vec<u8> {
     out
 }
 
-async fn chat(gw: &Gateway, v: Value) -> Response<Body> {
+async fn chat(gw: &Arc<Gateway>, v: Value) -> Response<Body> {
     let routes = match gw.host.routes() {
         Ok(r) if r.is_empty() => {
-            return refuse(StatusCode::SERVICE_UNAVAILABLE, "no_apis", "Add an API and model to the order in See Bar's settings.");
+            return refuse(StatusCode::SERVICE_UNAVAILABLE, "no_apis", "Add an API and model to API Relay in See Bar.");
         }
         Ok(r) => r,
         Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "vault_error", "See Bar couldn't read its vault."),
@@ -276,7 +298,8 @@ async fn chat(gw: &Gateway, v: Value) -> Response<Body> {
             if !ran_out.is_empty() {
                 gw.host.switched(&ran_out, &route);
             }
-            return passed_on(resp, &route);
+            let hide_counts = asks_for_counts(&v, &route.provider_id);
+            return passed_on(resp, route, gw.clone(), hide_counts);
         }
         let kept = keep_headers(&resp);
         let body = error_body(resp).await;
@@ -329,12 +352,63 @@ fn dress(mut r: Response<Body>, status: StatusCode, headers: Vec<(hyper::header:
     r
 }
 
-/// The answer as it arrives, piece by piece. When the app hangs up, this is
-/// dropped and the provider's side ends too.
-fn passed_on(resp: reqwest::Response, route: &Route) -> Response<Body> {
+/// An answer on its way to the app, read for its cost as it passes. Dropped
+/// when it is over or the app hangs up, which ends the provider's side too.
+struct Metered {
+    body: Body,
+    meter: Meter,
+    over: bool,
+    route: Route,
+    gw: Arc<Gateway>,
+}
+
+impl hyper::body::Body for Metered {
+    type Data = Bytes;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        loop {
+            if self.over {
+                return Poll::Ready(None);
+            }
+            let out = match std::task::ready!(Pin::new(&mut self.body).poll_frame(cx)) {
+                Some(Ok(frame)) => match frame.into_data() {
+                    Ok(piece) => self.meter.pass(piece),
+                    Err(other) => return Poll::Ready(Some(Ok(other))),
+                },
+                Some(Err(e)) => return Poll::Ready(Some(Err(e))),
+                None => {
+                    self.over = true;
+                    self.meter.rest()
+                }
+            };
+            if !out.is_empty() {
+                return Poll::Ready(Some(Ok(Frame::data(out))));
+            }
+        }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        if self.meter.hides() { SizeHint::default() } else { self.body.size_hint() }
+    }
+}
+
+impl Drop for Metered {
+    fn drop(&mut self) {
+        let used = self.meter.finish();
+        self.gw.host.spent(&self.route, used);
+    }
+}
+
+/// The answer as it arrives, piece by piece.
+fn passed_on(resp: reqwest::Response, route: Route, gw: Arc<Gateway>, hide_counts: bool) -> Response<Body> {
     let (status, headers) = (resp.status(), keep_headers(&resp));
+    let text = |name: &str| resp.headers().get(name).and_then(|h| h.to_str().ok());
+    let stream = text("content-type").is_some_and(|t| t.starts_with("text/event-stream"));
+    let meter = Meter::new(stream, hide_counts, spend::from_header(text("x-aimlapi-usd-spent")));
     let body = reqwest::Body::from(resp).map_err(Into::into).boxed_unsync();
-    dress(Response::new(body), status, headers, route)
+    let metered = Metered { body, meter, over: false, route: route.clone(), gw };
+    dress(Response::new(metered.boxed_unsync()), status, headers, &route)
 }
 
 fn failed(status: StatusCode, headers: Vec<(hyper::header::HeaderName, HeaderValue)>, body: Vec<u8>, route: &Route) -> Response<Body> {
@@ -411,6 +485,7 @@ mod tests {
         routes: Vec<Route>,
         locked: Vec<i64>,
         news: Mutex<Vec<String>>,
+        spent: Mutex<Vec<(i64, Option<Used>)>>,
     }
     struct Shared(Arc<Fake>);
 
@@ -429,6 +504,9 @@ mod tests {
             self.0.news.lock().unwrap().push(format!("{}>{}", from.join("+"), to.provider_name));
         }
         fn changed(&self) {}
+        fn spent(&self, route: &Route, used: Option<Used>) {
+            self.0.spent.lock().unwrap().push((route.id, used));
+        }
     }
 
     fn route(id: i64, name: &str, origin: &str) -> Route {
@@ -445,10 +523,14 @@ mod tests {
     }
 
     async fn start(fake: Fake, busy_too: bool) -> (String, Arc<Gateway>, Arc<Fake>) {
+        start_for(fake, busy_too, false).await
+    }
+
+    async fn start_for(fake: Fake, busy_too: bool, lan: bool) -> (String, Arc<Gateway>, Arc<Fake>) {
         let fake = Arc::new(fake);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let gw = Arc::new(Gateway::new(Box::new(Shared(fake.clone())), SecretKey::new(PASSWORD.into()), busy_too, port));
+        let gw = Arc::new(Gateway::new(Box::new(Shared(fake.clone())), SecretKey::new(PASSWORD.into()), busy_too, lan, port));
         tokio::spawn(run(listener, gw.clone()));
         (format!("http://127.0.0.1:{port}"), gw, fake)
     }
@@ -491,6 +573,20 @@ mod tests {
         assert!(r.text().await.unwrap().contains(r#""id":"see-bar""#));
         assert_eq!(c.post(format!("{at}/v1/embeddings")).bearer_auth(PASSWORD).body("{}").send().await.unwrap().status(), 404);
         assert_eq!(c.post(format!("{at}{CHAT}")).bearer_auth(PASSWORD).body("[]").send().await.unwrap().status(), 400);
+    }
+
+    #[tokio::test]
+    async fn other_pcs_need_the_switch_and_the_password() {
+        for (lan, host, password, want) in [
+            (false, "192.168.1.5", PASSWORD, 403),
+            (true, "192.168.1.5", PASSWORD, 200),
+            (true, "192.168.1.5", "sb-wrong", 401),
+            (true, "evil.example", PASSWORD, 403),
+        ] {
+            let (at, ..) = start_for(Fake::default(), false, lan).await;
+            let r = reqwest::Client::new().get(format!("{at}/v1/models")).bearer_auth(password).header("host", host).send().await.unwrap();
+            assert_eq!(r.status(), want, "{lan} {host}");
+        }
     }
 
     #[tokio::test]
@@ -597,11 +693,38 @@ mod tests {
         panic!("the provider was left talking");
     }
 
+    #[tokio::test]
+    async fn each_answer_is_counted_once_for_the_one_that_gave_it() {
+        const COSTED: &str = r#"{"choices":[{}],"usage":{"prompt_tokens":9,"completion_tokens":2,"cost":0.5}}"#;
+        let (at, _g, fake, _s) = setup(vec![Reply::status(402), Reply::ok(COSTED)], false, vec![]).await;
+        assert_eq!(ask(&at).await.1, COSTED);
+        let (at2, _g2, silent, _s2) = setup(vec![Reply::ok(HELLO)], false, vec![]).await;
+        assert_eq!(ask(&at2).await.1, HELLO);
+        for _ in 0..50 {
+            if fake.spent.lock().unwrap().len() + silent.spent.lock().unwrap().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(*fake.spent.lock().unwrap(), [(2, Some(Used { prompt: 9, output: 2, usd: Some(0.5), ..Used::default() }))]);
+        assert_eq!(*silent.spent.lock().unwrap(), [(1, None)]);
+    }
+
+    #[test]
+    fn counts_are_asked_for_only_where_needed() {
+        let v = json!({ "stream": true });
+        let got = |p: &str, v: &Value| serde_json::from_slice::<Value>(&fitted(v, p, "m")).unwrap().get("stream_options").cloned();
+        assert_eq!(got("openai", &v), Some(json!({ "include_usage": true })));
+        assert_eq!((got("deepseek", &v), got("custom", &v), got("openai", &json!({}))), (None, None, None));
+        let own = json!({ "stream": true, "stream_options": { "include_usage": false } });
+        assert_eq!(got("openai", &own), Some(json!({ "include_usage": false })), "the app's own choice stands");
+    }
+
     #[test]
     fn requests_are_fitted_to_the_provider() {
         let v = json!({ "model": "x", "max_tokens": 5, "stream": true });
         let got = |p: &str, v: &Value| serde_json::from_slice::<Value>(&fitted(v, p, "m")).unwrap();
-        assert_eq!(got("openai", &v), json!({ "model": "m", "max_completion_tokens": 5, "stream": true }));
+        assert_eq!(got("openai", &v), json!({ "model": "m", "max_completion_tokens": 5, "stream": true, "stream_options": { "include_usage": true } }));
         assert_eq!(got("openrouter", &v), json!({ "model": "m", "max_tokens": 5, "stream": true }));
         assert_eq!(got("deepseek", &json!({ "max_completion_tokens": 7 })), json!({ "model": "m", "max_tokens": 7 }));
     }

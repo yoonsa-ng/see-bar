@@ -20,6 +20,8 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
   when it resets. No key needed.
 - **Keeps your keys.** Keys are encrypted on your PC. Copying or revealing one asks for Windows Hello. It takes any
   API key, not only AI ones: add a website and the row gets its logo.
+- **Gives your apps one address.** [API Relay](#api-relay-one-address-for-your-apps) sends each request to your first
+  model, and moves to the next when its credits run out. Your other PCs can use it too.
 - **Stays out of the way.** It reserves its own strip, so maximized windows stop beside it. It can also fold into a thin
   tab, or hide in the tray.
 - **Warns you.** Set a low-balance threshold per key: the row turns amber and you get one notification.
@@ -55,15 +57,20 @@ Open a key to find a link to its billing page, for when you need to top up. It o
 - **OpenCode:** See Bar runs `opencode stats`, which adds up OpenCode's own price estimates for its use on this PC. Keys
   you use in OpenCode show their share too. That includes services with no billing API, such as Meta.
 
-## One address for your apps
+## API Relay: one address for your apps
 
-Settings has a **Local API**, off by default. Put your keys and models in order, and point any app that takes an
-OpenAI-compatible address at See Bar. Requests go to the first one; when its credits run out, See Bar moves to the next
-and tells you.
+Click **+ API Relay** above your keys (it is also in Settings). Put your keys and models in order, turn it on, and point
+any app that takes an OpenAI-compatible address at See Bar: **URL** and **Key** on that row copy what the app needs.
+Requests go to your first model; when its credits run out, See Bar moves to the next and tells you.
 
 - It does chat completions, streaming included. It can't move an answer that has already started.
-- It listens on this PC only (`127.0.0.1`) and has its own password. Any program with that password can spend your credits.
+- It has its own password. Any program with that password can spend your credits.
+- It listens on this PC only (`127.0.0.1`), unless you turn on **Let other PCs on my network use it**. Then PCs on your
+  home network or Tailscale can use it too, with the same password. Home network traffic isn't encrypted; Tailscale's is.
 - Prompts and answers pass through and are never stored.
+- The row shows what went through it in the last 7 days. Some providers, such as AI/ML API
+  and OpenRouter, say what each reply cost; for the others See Bar estimates it (≈) from token counts and list prices.
+  Only counts and costs are kept, for 31 days.
 - Subscriptions and plan keys (Claude, Codex, OpenCode Go, MiniMax plans) don't work here. A key that needs Windows Hello
   is skipped while See Bar is locked.
 - The next model may answer differently, or not support a tool or setting your app uses.
@@ -73,8 +80,8 @@ and tells you.
 - Keys are encrypted with Windows DPAPI, tied to your Windows account. You can also bind a key to Windows Hello, so it
   can't be decrypted without your face, fingerprint or PIN.
 - There is no account, no cloud and no telemetry. Each key is sent only to the provider it belongs to, to read its
-  usage, or to answer your apps if you turn on the local API. Keys under "Any other API" are never sent anywhere, unless
-  you give the local API an address for them.
+  usage, or to answer your apps if you turn on API Relay. Keys under "Any other API" are never sent anywhere, unless
+  you give API Relay an address for them.
 - If you give an API a website, See Bar visits that site for its logo, without your key, and keeps the logo on your PC.
 - A copied key is kept out of clipboard history and cleared after 30 seconds (you can change that).
 - Once saved, a key never goes back to the interface unless you choose to reveal it.

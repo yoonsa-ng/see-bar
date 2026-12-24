@@ -32,6 +32,7 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "yoonsa-ng",
     "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",

@@ -9,6 +9,7 @@ import {
 } from "./lib/ipc";
 import { KeyRow, type CopyState } from "./components/KeyRow";
 import { AddSlideOver } from "./components/AddSlideOver";
+import { LocalApiRow, LocalApiSlideOver } from "./components/LocalApi";
 import { KeyList } from "./components/KeyList";
 import { SettingsSlideOver } from "./components/SettingsSlideOver";
 import { GearIcon, HideIcon, LockIcon, PinIcon, RefreshIcon } from "./components/Icons";
@@ -17,6 +18,8 @@ import { mmss, useLock, useSecondsLeft } from "./lib/lock";
 import { useRest } from "./lib/rest";
 import "./App.css";
 
+/** Stands in for a key's id: API Relay's password is copied the same way. */
+const LOCAL_API = 0;
 /** Delay before an auto-collapsed panel folds back after the pointer leaves. */
 const COLLAPSE_DELAY_MS = 450;
 
@@ -26,7 +29,7 @@ export default function App() {
   const [providers, setProviders] = useState<Provider[]>([]);
   const [panel, setPanel] = useState<PanelState | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
-  const [sheet, setSheet] = useState<"add" | "settings" | null>(null);
+  const [sheet, setSheet] = useState<"add" | "settings" | "api" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lock = useLock();
   const [refreshing, setRefreshing] = useState(false);
@@ -47,7 +50,7 @@ export default function App() {
   }, [copied]);
 
   async function copyKey(id: number) {
-    const r = await ipc.copyKey(id);
+    const r = id === LOCAL_API ? await ipc.localApiCopyPassword() : await ipc.copyKey(id);
     setCopied({ id, until: r.clearsInSecs === null ? null : Date.now() + r.clearsInSecs * 1000 });
     if (r.clearsInSecs === null) window.setTimeout(() => setCopied((c) => (c?.id === id ? null : c)), 3000);
   }
@@ -241,6 +244,19 @@ export default function App() {
         )}
 
         {keys && keys.length > 0 && (
+          <ErrorBoundary fallback={() => <p className="error pad" role="alert">The API Relay row couldn't be drawn.</p>}>
+            <LocalApiRow
+              open={() => setSheet("api")}
+              stamp={`${sheet} ${keys.length}`}
+              unlocked={lock.unlocked}
+              copy={copyStateFor(LOCAL_API)}
+              onCopyKey={() => copyKey(LOCAL_API)}
+              onCopyUrl={() => setCopied(null)}
+            />
+          </ErrorBoundary>
+        )}
+
+        {keys && keys.length > 0 && (
           <KeyList
             rows={keys}
             mode={panel?.settings.sortMode ?? "manual"}
@@ -297,6 +313,7 @@ export default function App() {
           }}
         />
       )}
+      {sheet === "api" && <LocalApiSlideOver onClose={closeSheet} />}
       {sheet === "settings" && panel && (
         <SettingsSlideOver panel={panel} onClose={closeSheet} onSaved={setPanel} onImported={() => ipc.listKeys().then(setKeys).catch((e) => setError(errorText(e)))} />
       )}

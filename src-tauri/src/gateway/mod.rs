@@ -1,12 +1,15 @@
-//! The local API: one address on this PC that apps use like OpenAI's. See Bar
+//! API Relay: one address on this PC that apps use like OpenAI's. See Bar
 //! sends each request to the first key and model in the user's order, and
 //! moves to the next when that one is out of credits. Off by default.
 //!
-//! It listens on 127.0.0.1 only and wants its own password. Keys are decrypted
+//! It listens on 127.0.0.1 only, unless the user lets other PCs on their
+//! network in, and wants its own password. Keys are decrypted
 //! for one call each and never reach the app that asked.
 
 pub mod config;
+pub mod net;
 mod server;
+mod spend;
 mod verdict;
 
 pub use server::{models, try_out};
@@ -50,7 +53,7 @@ impl Host for Vault {
         let names: Vec<&str> = from.iter().map(|r| r.provider_name.as_str()).collect();
         let toast = crate::alerts::Toast {
             title: format!("{} ran out of credits", names.join(" and ")),
-            body: format!("See Bar's local API now uses {} ({}).", to.provider_name, to.model),
+            body: format!("API Relay now uses {} ({}).", to.provider_name, to.model),
         };
         crate::alerts::publish(&self.0, Some(toast));
         // Their rows should say so too.
@@ -59,6 +62,11 @@ impl Host for Vault {
     }
     fn changed(&self) {
         let _ = self.0.emit("local-api-changed", ());
+    }
+    fn spent(&self, route: &Route, used: Option<spend::Used>) {
+        // An answer must never fail over its bookkeeping.
+        let _ = spend::record(&self.0.state::<AppState>().conn(), route, used);
+        self.changed();
     }
 }
 
@@ -84,9 +92,9 @@ pub async fn apply(app: &AppHandle) -> AppResult<()> {
         let p = c.password(&conn)?;
         (c, p)
     };
-    match tokio::net::TcpListener::bind(("127.0.0.1", c.port)).await {
+    match tokio::net::TcpListener::bind((net::listen_on(c.lan), c.port)).await {
         Ok(listener) => {
-            let gw = Arc::new(Gateway::new(Box::new(Vault(app.clone())), password, c.busy_too, c.port));
+            let gw = Arc::new(Gateway::new(Box::new(Vault(app.clone())), password, c.busy_too, c.lan, c.port));
             let task = tauri::async_runtime::spawn(server::run(listener, gw.clone()));
             *running() = Some(Running { gw, task });
         }
@@ -120,16 +128,21 @@ pub struct Status {
     error: Option<String>,
     port: u16,
     address: String,
+    lan: bool,
+    /// Where other PCs reach it, while `lan` is on.
+    lan_addresses: Vec<net::Address>,
     model: &'static str,
     busy_too: bool,
     steps: Vec<Step>,
+    /// What went through it in the last 7 days, by model.
+    week: Vec<spend::Line>,
 }
 
 pub fn status(app: &AppHandle) -> AppResult<Status> {
-    let (c, routes) = {
+    let (c, routes, week) = {
         let state = app.state::<AppState>();
         let conn = state.conn();
-        (config::load(&conn), config::routes(&conn)?)
+        (config::load(&conn), config::routes(&conn)?, spend::week(&conn)?)
     };
     let gw = running().as_ref().map(|r| r.gw.clone());
     let unlocked = session::is_unlocked();
@@ -157,8 +170,11 @@ pub fn status(app: &AppHandle) -> AppResult<Status> {
         error: ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         port: c.port,
         address: format!("http://127.0.0.1:{}/v1", c.port),
+        lan: c.lan,
+        lan_addresses: if c.lan { net::addresses(c.port) } else { Vec::new() },
         model: server::MODEL,
         busy_too: c.busy_too,
         steps,
+        week,
     })
 }
