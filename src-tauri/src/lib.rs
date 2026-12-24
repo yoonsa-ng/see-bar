@@ -4,6 +4,7 @@ mod clipboard;
 mod commands;
 pub mod db;
 pub mod error;
+mod gateway;
 mod hello;
 mod logo;
 pub mod plans;
@@ -92,6 +93,7 @@ pub fn run() {
             session::start(app.handle().clone());
             refresh::start(app.handle().clone());
             claude_plan::listen(app.handle().clone());
+            gateway::start(app.handle().clone());
             // Best effort: the panel works without Claude Code.
             if let Err(e) = claude_plan::upgrade() {
                 eprintln!("claude plan: {e}");
@@ -148,6 +150,14 @@ pub fn run() {
             commands::claude_plan_connect,
             commands::claude_plan_disconnect,
             commands::claude_plan_show,
+            commands::open_billing,
+            commands::local_api,
+            commands::local_api_set,
+            commands::local_api_order,
+            commands::local_api_copy_password,
+            commands::local_api_new_password,
+            commands::local_api_models,
+            commands::local_api_test,
             commands::open_claude_usage,
             commands::plan_row,
             commands::plan_row_show,

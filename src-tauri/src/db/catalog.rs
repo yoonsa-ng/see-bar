@@ -53,6 +53,54 @@ pub fn find(id: &str) -> Option<&'static Provider> {
     CATALOG.iter().find(|p| p.id == id)
 }
 
+/// The provider's OpenAI-style chat API, for the local API. None for keys that
+/// don't chat, and for plan keys: those are sold for the provider's own tools.
+pub fn chat_base(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "aimlapi" => "https://api.aimlapi.com/v1",
+        "openrouter" => "https://openrouter.ai/api/v1",
+        "deepseek" => "https://api.deepseek.com/v1",
+        "openai" => "https://api.openai.com/v1",
+        "anthropic" => "https://api.anthropic.com/v1",
+        "xai" => "https://api.x.ai/v1",
+        "meta" => "https://api.meta.ai/v1",
+        "google" => "https://generativelanguage.googleapis.com/v1beta/openai",
+        "mistral" => "https://api.mistral.ai/v1",
+        "groq" => "https://api.groq.com/openai/v1",
+        "together" => "https://api.together.ai/v1",
+        "fireworks" => "https://api.fireworks.ai/inference/v1",
+        "perplexity" => "https://api.perplexity.ai",
+        "cohere" => "https://api.cohere.com/compatibility/v1",
+        _ => return None,
+    })
+}
+
+/// Where the user tops up or manages the plan, opened in their own browser.
+pub fn billing_url(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "aimlapi" => "https://aimlapi.com/app/billing",
+        "openrouter" => "https://openrouter.ai/settings/credits",
+        "deepseek" => "https://platform.deepseek.com/top_up",
+        "openai" => "https://platform.openai.com/settings/organization/billing/overview",
+        "anthropic" => "https://platform.claude.com/settings/billing",
+        "xai" => "https://console.x.ai/team/default/billing",
+        "elevenlabs" => "https://elevenlabs.io/app/subscription",
+        "cloudflare" => "https://dash.cloudflare.com/?to=/:account/billing",
+        "opencode-go" => "https://opencode.ai/console/go",
+        "minimax" => "https://platform.minimax.io/console/plan",
+        // Its docs name no billing page: the dashboard.
+        "meta" => "https://dev.meta.ai/",
+        "google" => "https://aistudio.google.com/billing",
+        "mistral" => "https://admin.mistral.ai/organization/billing",
+        "groq" => "https://console.groq.com/settings/billing",
+        "together" => "https://api.together.ai/settings/organization/~current/billing",
+        "fireworks" => "https://app.fireworks.ai/account/billing",
+        "perplexity" => "https://console.perplexity.ai/project/billing",
+        "cohere" => "https://dashboard.cohere.com/billing",
+        _ => return None,
+    })
+}
+
 pub fn sync(conn: &Connection) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare(
         "INSERT INTO providers (id, display_name, class, base_url, needs_admin_key, catalog_order)
@@ -68,4 +116,18 @@ pub fn sync(conn: &Connection) -> rusqlite::Result<()> {
         stmt.execute(params![p.id, p.display_name, p.class, p.base_url, p.needs_admin_key, i as i64])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_provider_has_a_billing_page() {
+        for p in CATALOG.iter().filter(|p| p.id != CUSTOM) {
+            let url = billing_url(p.id).unwrap_or_else(|| panic!("{} has none", p.id));
+            assert!(crate::logo::website(url).is_some_and(|u| u.scheme() == "https"), "{url}");
+        }
+        assert!(billing_url(CUSTOM).is_none());
+    }
 }

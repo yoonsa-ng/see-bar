@@ -12,6 +12,8 @@ export interface Provider {
   needsAdminKey: boolean;
   /** Has a live adapter: checked on add, refreshed automatically. */
   tracked: boolean;
+  /** Its keys can answer through the local API. */
+  chat: boolean;
 }
 
 export type LeftKind = "balance" | "limit" | "none" | "budget";
@@ -191,11 +193,22 @@ export const ipc = {
   claudePlanConnect: () => invoke<ClaudePlanState>("claude_plan_connect"),
   claudePlanDisconnect: () => invoke<ClaudePlanState>("claude_plan_disconnect"),
   claudePlanShow: (shown: boolean) => invoke<ClaudePlanState>("claude_plan_show", { shown }),
+  /** Opens the provider's billing page (or another API's website) in the browser. */
+  openBilling: (id: number) => invoke<void>("open_billing", { id }),
   openClaudeUsage: () => invoke<void>("open_claude_usage"),
   planRow: (tool: PlanTool) => invoke<PlanRowState>("plan_row", { tool }),
   /** Adds a tool's row and checks it at once, or removes it. */
   planRowShow: (tool: PlanTool, shown: boolean) => invoke<PlanRowState>("plan_row_show", { tool, shown }),
   planRowCheck: (tool: PlanTool) => invoke<void>("plan_row_check", { tool }),
+  localApi: () => invoke<ApiStatus>("local_api"),
+  localApiSet: (enabled: boolean, port: number, busyToo: boolean) => invoke<ApiStatus>("local_api_set", { enabled, port, busyToo }),
+  /** Saves the whole order; also gives every step a fresh try. */
+  localApiOrder: (steps: NewStep[]) => invoke<ApiStatus>("local_api_order", { steps }),
+  localApiCopyPassword: () => invoke<CopyResult>("local_api_copy_password"),
+  localApiNewPassword: () => invoke<ApiStatus>("local_api_new_password"),
+  localApiModels: (keyId: number, baseUrl: string | null) => invoke<string[]>("local_api_models", { keyId, baseUrl }),
+  /** Sends one tiny message; rejects with what went wrong. */
+  localApiTest: (step: NewStep) => invoke<void>("local_api_test", { step }),
   /** Hello, then a save dialog. null = cancelled. */
   exportVault: (passphrase: string) => invoke<{ path: string; keys: number } | null>("export_vault", { passphrase }),
   /** Hello, then an open dialog. null = cancelled. */
@@ -206,6 +219,35 @@ export const ipc = {
 /** Commands reject with the Rust error's message string. */
 export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : "Something went wrong.";
+}
+
+/** The local API: one key and model in the order apps are served from. */
+export interface NewStep {
+  keyId: number;
+  model: string;
+  /** Other APIs only. */
+  baseUrl: string | null;
+}
+export interface ApiStep extends NewStep {
+  id: number;
+  providerId: string;
+  providerName: string;
+  label: string;
+  bound: boolean;
+  state: "ready" | "out" | "rejected" | "locked";
+  retryMins: number | null;
+  /** It answered the last request. */
+  last: boolean;
+}
+export interface ApiStatus {
+  enabled: boolean;
+  running: boolean;
+  error: string | null;
+  port: number;
+  address: string;
+  model: string;
+  busyToo: boolean;
+  steps: ApiStep[];
 }
 
 /** Rows that need no key, read from each tool's own program. */

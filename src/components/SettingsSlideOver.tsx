@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { errorText, ipc, WIDTH_MAX, WIDTH_MIN, type PanelState, type Settings } from "../lib/ipc";
 import { Backup } from "./Backup";
+import { LocalApi } from "./LocalApi";
 
 interface Props {
   panel: PanelState;
@@ -143,6 +144,8 @@ export function SettingsSlideOver({ panel, onClose, onSaved, onImported }: Props
         />
 
         {error && <p className="error" role="alert">{error}</p>}
+
+        <LocalApi />
 
         <Backup onImported={onImported} />
 

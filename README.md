@@ -42,6 +42,8 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
 | Gemini, Mistral, Groq, Together, Fireworks, Perplexity, Cohere, Meta | A balance you type in | Nothing: they have no billing API for keys |
 | Any other API | Its website's logo, and a balance if you type one in | The key; the website is optional |
 
+Open a key to find a link to its billing page, for when you need to top up. It opens in your own browser.
+
 **How the plan rows work**
 
 - **Claude:** See Bar adds a small plugin to Claude Code (`~/.claude/skills/see-bar-usage`). After each reply it passes
@@ -53,12 +55,26 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
 - **OpenCode:** See Bar runs `opencode stats`, which adds up OpenCode's own price estimates for its use on this PC. Keys
   you use in OpenCode show their share too. That includes services with no billing API, such as Meta.
 
+## One address for your apps
+
+Settings has a **Local API**, off by default. Put your keys and models in order, and point any app that takes an
+OpenAI-compatible address at See Bar. Requests go to the first one; when its credits run out, See Bar moves to the next
+and tells you.
+
+- It does chat completions, streaming included. It can't move an answer that has already started.
+- It listens on this PC only (`127.0.0.1`) and has its own password. Any program with that password can spend your credits.
+- Prompts and answers pass through and are never stored.
+- Subscriptions and plan keys (Claude, Codex, OpenCode Go, MiniMax plans) don't work here. A key that needs Windows Hello
+  is skipped while See Bar is locked.
+- The next model may answer differently, or not support a tool or setting your app uses.
+
 ## Your keys stay on your PC
 
 - Keys are encrypted with Windows DPAPI, tied to your Windows account. You can also bind a key to Windows Hello, so it
   can't be decrypted without your face, fingerprint or PIN.
 - There is no account, no cloud and no telemetry. Each key is sent only to the provider it belongs to, to read its
-  usage. Keys under "Any other API" are never sent anywhere.
+  usage, or to answer your apps if you turn on the local API. Keys under "Any other API" are never sent anywhere, unless
+  you give the local API an address for them.
 - If you give an API a website, See Bar visits that site for its logo, without your key, and keeps the logo on your PC.
 - A copied key is kept out of clipboard history and cleared after 30 seconds (you can change that).
 - Once saved, a key never goes back to the interface unless you choose to reveal it.

@@ -14,6 +14,9 @@ impl Reply {
     pub fn ok(body: &str) -> Reply {
         Reply { status: 200, body: body.to_owned() }
     }
+    pub fn with(status: u16, body: &str) -> Reply {
+        Reply { status, body: body.to_owned() }
+    }
     pub fn status(status: u16) -> Reply {
         Reply { status, body: r#"{"error":{"code":0,"message":"mock"}}"#.to_owned() }
     }

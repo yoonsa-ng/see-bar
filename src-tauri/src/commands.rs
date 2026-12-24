@@ -3,6 +3,7 @@
 
 use crate::db::{self, catalog, keys};
 use crate::error::{AppError, AppResult};
+use crate::gateway;
 use crate::plans::{self, Tool};
 use crate::settings;
 use crate::shell::dock;
@@ -28,7 +29,11 @@ impl AppState {
 pub fn list_providers() -> Vec<ProviderInfo> {
     catalog::CATALOG
         .iter()
-        .map(|p| ProviderInfo { provider: p.clone(), tracked: crate::providers::supports(p.id) })
+        .map(|p| ProviderInfo {
+            provider: p.clone(),
+            tracked: crate::providers::supports(p.id),
+            chat: p.id == catalog::CUSTOM || catalog::chat_base(p.id).is_some(),
+        })
         .collect()
 }
 
@@ -39,6 +44,8 @@ pub struct ProviderInfo {
     provider: catalog::Provider,
     /// Has a live adapter: keys are checked on add and refreshed.
     tracked: bool,
+    /// Its keys can answer through the local API.
+    chat: bool,
 }
 
 #[tauri::command]
@@ -475,13 +482,16 @@ pub struct CopyResult {
 /// timed clear. The key never passes through the webview.
 #[tauri::command]
 pub async fn copy_key(app: tauri::AppHandle, state: State<'_, AppState>, id: i64) -> AppResult<CopyResult> {
-    let s = settings::load(&state.conn());
     unlock(&app, &state).await?;
     let secret = keys::decrypt(&state.conn(), id)?;
+    copy_secret(&app, &state, secret)
+}
+
+fn copy_secret(app: &tauri::AppHandle, state: &State<'_, AppState>, secret: SecretKey) -> AppResult<CopyResult> {
+    let secs = settings::load(&state.conn()).clipboard_clear_secs;
     let hwnd = dock::hwnd();
     // `secret` moves into the closure and is wiped when it drops there.
-    let seq = on_main(&app, move || crate::clipboard::set_secret(hwnd, &secret))?;
-    let secs = s.clipboard_clear_secs;
+    let seq = on_main(app, move || crate::clipboard::set_secret(hwnd, &secret))?;
     if secs > 0 {
         crate::clipboard::schedule_clear(app.clone(), hwnd, seq, secs);
     }
@@ -759,6 +769,113 @@ pub fn plan_row_show(app: tauri::AppHandle, state: State<'_, AppState>, tool: To
 #[tauri::command]
 pub fn plan_row_check(app: tauri::AppHandle, tool: Tool) {
     check_plan(app, tool);
+}
+
+/// Opens the provider's billing page, or another API's website, in the user's
+/// own browser. The page comes from the vault's row, never from the panel, and
+/// nothing about the key goes with it.
+#[tauri::command]
+pub fn open_billing(state: State<'_, AppState>, id: i64) -> AppResult<()> {
+    let row = keys::get(&state.conn(), id)?;
+    let page = match catalog::billing_url(&row.provider_id) {
+        Some(url) => Some(url.to_owned()),
+        None => row.custom_base_url,
+    };
+    // `website` lets only http and https through, so no program can be started.
+    let url = page.and_then(|p| crate::logo::website(&p)).ok_or_else(|| AppError::Invalid("This key has no website yet.".into()))?;
+    browse(url.as_str())
+}
+
+fn browse(url: &str) -> AppResult<()> {
+    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    use windows::core::{HSTRING, w};
+    let r = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+    // Above 32 means it worked.
+    if r.0 as usize > 32 { Ok(()) } else { Err(AppError::Invalid("Windows couldn't open your browser.".into())) }
+}
+
+// ---- The local API -----------------------------------------------------
+
+#[tauri::command]
+pub async fn local_api(app: tauri::AppHandle) -> AppResult<gateway::Status> {
+    gateway::status(&app)
+}
+
+#[tauri::command]
+pub async fn local_api_set(app: tauri::AppHandle, state: State<'_, AppState>, enabled: bool, port: u16, busy_too: bool) -> AppResult<gateway::Status> {
+    {
+        let conn = state.conn();
+        let mut c = gateway::config::load(&conn);
+        (c.enabled, c.port, c.busy_too) = (enabled, port, busy_too);
+        gateway::config::save(&conn, &c)?;
+    }
+    gateway::apply(&app).await?;
+    gateway::status(&app)
+}
+
+/// Saves which key and model answers first, second, and so on. Saving also
+/// gives every step a fresh try.
+#[tauri::command]
+pub async fn local_api_order(app: tauri::AppHandle, state: State<'_, AppState>, steps: Vec<gateway::config::NewRoute>) -> AppResult<gateway::Status> {
+    gateway::config::set_routes(&state.conn(), steps)?;
+    gateway::status(&app)
+}
+
+/// Like a key: Hello if locked, copied from Rust, cleared again after a while.
+#[tauri::command]
+pub async fn local_api_copy_password(app: tauri::AppHandle, state: State<'_, AppState>) -> AppResult<CopyResult> {
+    unlock(&app, &state).await?;
+    let password = {
+        let conn = state.conn();
+        gateway::config::load(&conn).password(&conn)?
+    };
+    copy_secret(&app, &state, password)
+}
+
+/// Apps that have the old password stop working until they get the new one.
+#[tauri::command]
+pub async fn local_api_new_password(app: tauri::AppHandle, state: State<'_, AppState>) -> AppResult<gateway::Status> {
+    {
+        let conn = state.conn();
+        gateway::config::load(&conn).new_password(&conn)?;
+    }
+    gateway::apply(&app).await?;
+    gateway::status(&app)
+}
+
+/// Opens one key for the settings' model list and test, asking for Hello only
+/// when that key needs it.
+async fn key_for_setup(app: &tauri::AppHandle, state: &State<'_, AppState>, id: i64) -> AppResult<(keys::KeyRow, SecretKey)> {
+    let row = keys::get(&state.conn(), id)?;
+    if row.bound {
+        unlock(app, state).await?;
+    }
+    let secret = keys::decrypt(&state.conn(), id)?;
+    Ok((row, secret))
+}
+
+#[tauri::command]
+pub async fn local_api_models(app: tauri::AppHandle, state: State<'_, AppState>, key_id: i64, base_url: Option<String>) -> AppResult<Vec<String>> {
+    let (row, secret) = key_for_setup(&app, &state, key_id).await?;
+    gateway::models(&row.provider_id, base_url.as_deref(), &secret).await
+}
+
+/// One tiny message to one key and model; it costs a fraction of a cent.
+#[tauri::command]
+pub async fn local_api_test(app: tauri::AppHandle, state: State<'_, AppState>, step: gateway::config::NewRoute) -> AppResult<()> {
+    let model = gateway::config::check_model(&step.model)?;
+    let (row, secret) = key_for_setup(&app, &state, step.key_id).await?;
+    let route = gateway::config::Route {
+        id: 0,
+        key_id: row.id,
+        provider_id: row.provider_id,
+        provider_name: row.provider_name,
+        label: row.label,
+        model,
+        base_url: step.base_url,
+        bound: row.bound,
+    };
+    gateway::try_out(&route, &secret).await
 }
 
 const USAGE_WINDOW: &str = "claude-usage";

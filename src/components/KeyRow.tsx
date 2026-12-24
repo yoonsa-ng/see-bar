@@ -99,6 +99,11 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
     }
   }
 
+  function openBilling() {
+    setError(null);
+    ipc.openBilling(row.id).catch((e) => setError(errorText(e)));
+  }
+
   async function saveLabel() {
     if (label.trim() === row.label) return setEditing(false);
     setBusy(true);
@@ -216,6 +221,16 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
               <>
                 <dt>Tracking</dt>
                 <dd>{row.providerId === OTHER ? "None — enter a balance below if it has one" : providerNote(row.providerId, row.providerClass)}</dd>
+              </>
+            )}
+            {(row.providerId !== OTHER || row.customBaseUrl) && (
+              <>
+                <dt>{isPlan ? "Plan" : row.providerId === OTHER ? "Open" : "Top up"}</dt>
+                <dd>
+                  <button className="link top-up" onClick={openBilling} title="Opens in your browser">
+                    {row.providerId === OTHER ? "Website" : row.providerId === "meta" ? "Developer dashboard" : "Billing page"} ↗
+                  </button>
+                </dd>
               </>
             )}
             {via && (

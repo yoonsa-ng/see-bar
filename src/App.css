@@ -218,6 +218,8 @@ input[type="range"] { padding: 0; border: 0; background: none; accent-color: var
 
 .revealed { display: flex; align-items: baseline; gap: 0.6rem; min-width: 0; }
 .revealed-key { color: var(--text); user-select: text; }
+.top-up { color: var(--accent); }
+.top-up:hover { text-decoration: underline; }
 .small-link { color: var(--accent); font-size: 0.78rem; flex: none; }
 
 .spinner {
@@ -314,3 +316,20 @@ select:focus { border-color: var(--accent); outline: none; }
 .plan-card .usage-btn { margin-right: 0.6rem; flex: none; white-space: nowrap; }
 .plan-card .usage-btn.compact { font-size: 1.05rem; line-height: 1; padding: 0.4rem 0.55rem; }
 .error.pad { padding: 0 0.9rem 0.5rem; margin: 0; }
+
+/* The local API's order */
+.steps { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); }
+.steps li { display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem 0.35rem 0.45rem 0.65rem; }
+.steps li + li { border-top: 1px solid var(--line); }
+.step-n { color: var(--faint); font-size: 0.78rem; flex: none; }
+.step-text { display: flex; flex-direction: column; flex: 1; min-width: 0; font-size: 0.8rem; }
+.step-text .sub { color: var(--muted); }
+.step-text .warn-text { color: var(--warn); }
+.step-model { color: var(--text); overflow-wrap: anywhere; }
+.step-tools { display: flex; align-items: center; flex: none; }
+.step-tools .icon-btn { width: 1.5rem; }
+.step-tools .link { margin-right: 0.25rem; }
+.add-step { border: 1px solid var(--line); border-radius: var(--radius); padding: 0.7rem; }
+.connect dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.6rem; }
+.connect .mono { color: var(--text); user-select: text; }
+.port input { width: 5rem; flex: none; }
