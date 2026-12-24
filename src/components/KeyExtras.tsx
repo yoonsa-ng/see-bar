@@ -2,7 +2,7 @@
 // low-balance threshold, and the OpenAI/Anthropic admin key + budget.
 import { useEffect, useState } from "react";
 import { errorText, ipc, type KeyRow, type Point } from "../lib/ipc";
-import { adminKeyName, money, usesAdminKey } from "../lib/format";
+import { adminKeyName, money, parseAmount, usesAdminKey } from "../lib/format";
 
 /** Hand-rolled SVG sparkline of the last 30 days. */
 export function Sparkline({ row }: { row: KeyRow }) {
@@ -54,13 +54,6 @@ export function Sparkline({ row }: { row: KeyRow }) {
       </figcaption>
     </figure>
   );
-}
-
-function parseAmount(s: string): number | null | "bad" {
-  const t = s.trim().replace(/[$,\s]/g, "");
-  if (t === "") return null;
-  const n = Number(t);
-  return Number.isFinite(n) && n >= 0 ? n : "bad";
 }
 
 /** A small inline "amount + Save" form. */
@@ -189,6 +182,19 @@ export function AdminKey({ row, onChanged }: { row: KeyRow; onChanged: (r: KeyRo
     }
   }
 
+  async function drop() {
+    setBusy(true);
+    setErr(null);
+    try {
+      onChanged(await ipc.removeAdminKey(row.id));
+      setConfirmDrop(false);
+    } catch (x) {
+      setErr(errorText(x));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <>
       <dt>{Name}</dt>
@@ -197,8 +203,8 @@ export function AdminKey({ row, onChanged }: { row: KeyRow; onChanged: (r: KeyRo
           confirmDrop ? (
             <span className="revealed">
               <span className="sub">Remove it? Usage figures for this row go too.</span>
-              <button className="link small-link danger-text" onClick={async () => onChanged(await ipc.removeAdminKey(row.id))}>Remove</button>
-              <button className="link small-link" onClick={() => setConfirmDrop(false)}>Keep</button>
+              <button className="link small-link danger-text" onClick={drop} disabled={busy}>Remove</button>
+              <button className="link small-link" onClick={() => setConfirmDrop(false)} disabled={busy}>Keep</button>
             </span>
           ) : (
             <>
@@ -232,7 +238,7 @@ export function AdminKey({ row, onChanged }: { row: KeyRow; onChanged: (r: KeyRo
               <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={`Paste ${name}`}
                 spellCheck={false} autoComplete="off" disabled={busy} />
               <button type="submit" className="btn small" disabled={busy || !secret}>{busy ? "Checking…" : "Check and save"}</button>
-              <button type="button" className="btn ghost small" onClick={() => { setAdding(false); setSecret(""); setCheckErr(null); }} disabled={busy}>
+              <button type="button" className="btn ghost small" onClick={() => { setAdding(false); setSecret(""); setErr(null); setCheckErr(null); }} disabled={busy}>
                 Cancel
               </button>
             </form>
@@ -242,9 +248,10 @@ export function AdminKey({ row, onChanged }: { row: KeyRow; onChanged: (r: KeyRo
                 <button className="link small-link" onClick={() => save(true)} disabled={busy}>Save without checking</button>
               </p>
             )}
-            {err && <p className="error" role="alert">{err}</p>}
           </div>
         )}
+        {/* Outside the form: a key can be saved with a warning, which closes it. */}
+        {err && <p className="error" role="alert">{err}</p>}
       </dd>
     </>
   );

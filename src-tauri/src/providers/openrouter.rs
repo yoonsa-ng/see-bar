@@ -48,6 +48,8 @@ impl Adapter for OpenRouter {
             // Uncapped key: the account balance, if this key may see it.
             match http::get::<Envelope<Credits>>(&format!("{origin}/api/v1/credits"), key, &[]).await {
                 Ok(Got::Ok(c)) => (Some(c.data.total_credits - c.data.total_usage), LeftKind::Balance, None),
+                // Out of reach just now is not "not allowed": keep the last figures.
+                Err(e) if !e.is_rejected() => return Err(e),
                 Ok(Got::Forbidden(_)) | Err(_) => (
                     None,
                     LeftKind::None,
@@ -109,6 +111,13 @@ mod tests {
         assert_eq!(r.balance, None);
         assert_eq!(r.window.left_kind, LeftKind::None);
         assert!(r.window.note.is_some());
+    }
+
+    #[tokio::test]
+    async fn credits_out_of_reach_is_an_error() {
+        let uncapped = KEY.replace(r#""limit":50,"limit_remaining":17.5"#, r#""limit":null,"limit_remaining":null"#);
+        let srv = serve(vec![("/api/v1/key", Reply::ok(&uncapped)), ("/api/v1/credits", Reply::status(502))]);
+        assert_eq!(OpenRouter::fetch(&srv.origin, &key()).await.unwrap_err(), FetchError::Provider(502));
     }
 
     #[tokio::test]

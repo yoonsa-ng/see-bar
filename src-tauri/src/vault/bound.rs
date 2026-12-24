@@ -49,6 +49,13 @@ pub fn store_wrapped_master(conn: &Connection, wrapped: &[u8]) -> AppResult<()> 
     Ok(())
 }
 
+/// Forgets a master key nothing can open any more, so unlocking goes back to
+/// the plain Windows Hello check.
+pub fn clear_wrapped_master(conn: &Connection) -> AppResult<()> {
+    conn.execute("DELETE FROM vault_meta WHERE name = ?1", [META_MASTER])?;
+    Ok(())
+}
+
 fn sealed(master: &Master, plain: &[u8]) -> AppResult<Vec<u8>> {
     let cipher = Aes256Gcm::new_from_slice(master.as_ref()).expect("32-byte key");
     let mut nonce = [0u8; NONCE];

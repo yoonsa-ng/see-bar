@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { errorText, ipc, type KeyRow, type PlanTool, type Provider } from "../lib/ipc";
-import { adminKeyName, OTHER, providerNote, usesBudget } from "../lib/format";
+import { adminKeyName, OTHER, parseAmount, providerNote, usesBudget } from "../lib/format";
 import { ClaudePlanConnect } from "./ClaudePlan";
 import { PLAN_TOOLS, PlanConnect } from "./PlanRows";
 import { ProviderMark } from "./ProviderMark";
@@ -84,14 +84,26 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
   // Checked live on save: gateways with their own key, admin providers only
   // when an admin key is given.
   const willCheck = !!provider?.tracked && (!needsAdmin || adminSecret.trim() !== "");
-  const budgetNum = budget.trim() === "" ? undefined : Number(budget);
+
+  /** Back to the list. Nothing typed for one provider may reach another. */
+  function back() {
+    setProvider(null);
+    setPlan(null);
+    setSecret("");
+    setAdminSecret("");
+    setBudget("");
+    setError(null);
+    setCheckError(null);
+  }
 
   async function save(e: React.FormEvent | null, skipCheck = false) {
     e?.preventDefault();
     if (!provider) return;
-    setBusy(true);
     setError(null);
     setCheckError(null);
+    const amount = needsAdmin && usesBudget(provider.id) ? parseAmount(budget) : null;
+    if (amount === "bad") return setError("Enter the monthly budget as a number, zero or more.");
+    setBusy(true);
     try {
       const out = await ipc.addKey({
         providerId: provider.id,
@@ -101,7 +113,7 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
         customBaseUrl: isCustom ? customBaseUrl : undefined,
         skipCheck,
         adminSecret: needsAdmin && adminSecret.trim() ? adminSecret : undefined,
-        budget: needsAdmin && usesBudget(provider.id) && budgetNum !== undefined && Number.isFinite(budgetNum) ? budgetNum : undefined,
+        budget: amount ?? undefined,
       });
       if (out.row) {
         setSecret("");
@@ -120,7 +132,7 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
     <div className="slideover" role="dialog" aria-label="Add a key">
       <header className="so-head">
         {provider || plan ? (
-          <button className="btn ghost small" onClick={() => { setProvider(null); setPlan(null); setSecret(""); setError(null); }}>
+          <button className="btn ghost small" onClick={back} disabled={busy}>
             ‹ Providers
           </button>
         ) : (

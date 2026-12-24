@@ -4,7 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { ago, money } from "../lib/format";
 import { errorText, ipc, type Limit, type LimitGroup, type PlanRowState, type PlanTool, type Spend } from "../lib/ipc";
-import { Window } from "./ClaudePlan";
+import { useClock } from "../lib/clock";
+import { LINK_CHANGED, Window } from "./ClaudePlan";
 import { ProviderMark } from "./ProviderMark";
 
 interface About {
@@ -76,10 +77,16 @@ export const PLAN_TOOLS: About[] = [
 
 const CHANGED = "plan-row";
 
+/** Every plan row loads its figures again. */
+export function reloadPlanRows() {
+  window.dispatchEvent(new Event(CHANGED));
+  window.dispatchEvent(new Event(LINK_CHANGED));
+}
+
 /** Follows one tool's row: loads it, and reloads when a check ends or the row is added. */
 export function usePlanRow(tool: PlanTool) {
   const [st, setSt] = useState<PlanRowState | null>(null);
-  const [, tick] = useState(0);
+  useClock();
   useEffect(() => {
     const load = () => ipc.planRow(tool).then(setSt).catch(() => {});
     load();
@@ -90,11 +97,9 @@ export function usePlanRow(tool: PlanTool) {
       else ipc.planRow(tool).then((s) => setSt({ ...s, checking: false })).catch(() => {});
     });
     window.addEventListener(CHANGED, load);
-    const t = window.setInterval(() => tick((n) => n + 1), 30_000);
     return () => {
       un.then((f) => f());
       window.removeEventListener(CHANGED, load);
-      window.clearInterval(t);
     };
   }, [tool]);
   return st;

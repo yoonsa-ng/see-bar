@@ -6,6 +6,7 @@
 
 use base64::Engine;
 use reqwest::Url;
+use std::net::IpAddr;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .redirect(reqwest::redirect::Policy::custom(|a| {
             if a.previous().len() > 5 || !public(a.url()) { a.stop() } else { a.follow() }
         }))
+        .dns_resolver(std::sync::Arc::new(PublicOnly))
         .user_agent(concat!("See-Bar/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("HTTP client")
@@ -43,6 +45,48 @@ fn public(url: &Url) -> bool {
     matches!(url.scheme(), "https" | "http")
         && host.contains('.')
         && ![".local", ".localhost", ".internal", ".lan", ".home", ".arpa", ".test"].iter().any(|s| host.ends_with(s))
+}
+
+/// A public name can still point at a router or this PC: only addresses on the
+/// internet are connected to.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let found: Vec<_> = tokio::net::lookup_host((name.as_str(), 0)).await?.filter(|a| on_internet(a.ip())).collect();
+            if found.is_empty() {
+                return Err("not a public address".into());
+            }
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn on_internet(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let [a, b, c, _] = v.octets();
+            !(v.is_private()
+                || v.is_loopback()
+                || v.is_link_local()
+                || v.is_documentation()
+                || a == 0
+                || a >= 224
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (b & 0xfe) == 18))
+        }
+        IpAddr::V6(v) => match v.to_ipv4_mapped() {
+            Some(v4) => on_internet(v4.into()),
+            // Global unicast is 2000::/3; NAT64 (64:ff9b::/96) carries an IPv4.
+            None if v.segments()[..6] == [0x64, 0xff9b, 0, 0, 0, 0] => {
+                let [.., a, b, c, d] = v.octets();
+                on_internet(IpAddr::from([a, b, c, d]))
+            }
+            None => v.segments()[0] & 0xe000 == 0x2000,
+        },
+    }
 }
 
 /// Hosting domains: the part above belongs to the host, not the site.
@@ -242,6 +286,22 @@ mod tests {
             assert!(!public(&u(no)), "{no}");
         }
         assert!(public(&u("https://api.stripe.com")));
+    }
+
+    #[test]
+    fn only_internet_addresses_are_connected_to() {
+        for no in ["10.0.0.5", "192.168.1.1", "172.20.0.1", "127.0.0.1", "169.254.1.1", "100.64.0.1", "0.0.0.0", "224.0.0.1", "::1", "fe80::1", "fd00::1", "::ffff:192.168.1.1", "64:ff9b::a00:5"] {
+            assert!(!on_internet(no.parse().unwrap()), "{no}");
+        }
+        for yes in ["1.1.1.1", "104.18.0.1", "2606:4700::1111", "64:ff9b::101:101"] {
+            assert!(on_internet(yes.parse().unwrap()), "{yes}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_for_this_pc_is_refused() {
+        let e = CLIENT.get("http://localhost:9/").send().await.unwrap_err();
+        assert!(format!("{e:?}").contains("not a public address"), "{e:?}");
     }
 
     #[test]

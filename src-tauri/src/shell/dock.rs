@@ -94,6 +94,8 @@ static DOCK: Mutex<Option<Dock>> = Mutex::new(None);
 static HWND_RAW: AtomicIsize = AtomicIsize::new(0);
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
+/// Watchdog checks in a row that found our registered strip missing.
+static MISSED: AtomicU32 = AtomicU32::new(0);
 static CALLBACK_MSG: AtomicU32 = AtomicU32::new(0);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
@@ -205,11 +207,24 @@ fn reapply(force: bool) {
 }
 
 /// Watchdog: if our reservation vanished from the work area (Explorer
-/// dropped it, a fullscreen app reset it, ...), register again.
+/// dropped it, a fullscreen app reset it, ...), register again. Explorer turns
+/// down a second registration of the same window, so the old one goes first;
+/// and if that doesn't help, the tries get rarer instead of moving windows
+/// around every 2 s.
 pub fn check() {
     with_dock(|d| {
-        if d.cfg.enabled && d.visible && !win::reservation_holds(d) {
-            if !REGISTERED.swap(false, Ordering::SeqCst) {
+        if !d.cfg.enabled || !d.visible {
+            return;
+        }
+        if win::reservation_holds(d) {
+            MISSED.store(0, Ordering::SeqCst);
+        } else {
+            if REGISTERED.load(Ordering::SeqCst) {
+                if !(MISSED.fetch_add(1, Ordering::SeqCst) + 1).is_power_of_two() {
+                    return;
+                }
+                win::remove(d.hwnd);
+            } else {
                 FULLSCREEN.store(win::fullscreen_in_front(), Ordering::SeqCst);
             }
             d.last_reserved = None;
@@ -218,13 +233,41 @@ pub fn check() {
     });
 }
 
+/// Every 2 s, looks at where things are, which costs a few system calls. The
+/// window's own thread (and with it the web view) is only woken when something
+/// moved, while a lost strip is being won back, and once a minute regardless.
 pub fn spawn_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        if app.run_on_main_thread(check).is_err() {
-            break;
+    std::thread::spawn(move || {
+        let mut last = None;
+        for round in 0u32.. {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let now = win::scene();
+            if !needs_check(last.as_ref(), &now, MISSED.load(Ordering::SeqCst), round) {
+                continue;
+            }
+            last = Some(now);
+            if app.run_on_main_thread(check).is_err() {
+                break;
+            }
         }
     });
+}
+
+/// Everything `check` decides from.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Scene {
+    shown: bool,
+    registered: bool,
+    topmost: bool,
+    fullscreen: bool,
+    panel: Rect,
+    monitor: Rect,
+    work: Rect,
+    dpi: u32,
+}
+
+fn needs_check(last: Option<&Scene>, now: &Scene, missed: u32, round: u32) -> bool {
+    last != Some(now) || (now.shown && (missed > 0 || round % 30 == 29))
 }
 
 #[cfg(windows)]
@@ -321,24 +364,48 @@ mod win {
     pub fn fullscreen_in_front() -> bool {
         unsafe {
             let h = GetForegroundWindow();
-            if h.is_invalid() || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            // Nearly every window fails this, so it goes first.
+            let mut r = RECT::default();
+            if h.is_invalid() || GetWindowRect(h, &mut r).is_err() {
+                return false;
+            }
+            let (mon, _, _) = primary();
+            if r.left > mon.left || r.top > mon.top || r.right < mon.right || r.bottom < mon.bottom {
+                return false;
+            }
+            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
                 return false;
             }
             if GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize != 0 {
-                return false;
-            }
-            let mut r = RECT::default();
-            if GetWindowRect(h, &mut r).is_err() {
                 return false;
             }
             let caption = WS_CAPTION.0 as isize;
             let framed_max = IsZoomed(h).as_bool() && GetWindowLongPtrW(h, GWL_STYLE) & caption == caption;
             let mut name = [0u16; 64];
             let n = GetClassNameW(h, &mut name).max(0) as usize;
-            let (mon, _, _) = primary();
             let t = |r: RECT| (r.left, r.top, r.right, r.bottom);
             is_fullscreen(t(r), t(mon), framed_max, &String::from_utf16_lossy(&name[..n]))
         }
+    }
+
+    pub fn scene() -> Scene {
+        let h = hwnd(HWND_RAW.load(Ordering::SeqCst));
+        let mut s = Scene { registered: REGISTERED.load(Ordering::SeqCst), ..Default::default() };
+        unsafe {
+            if !IsWindowVisible(h).as_bool() {
+                return s;
+            }
+            let t = |r: RECT| (r.left, r.top, r.right, r.bottom);
+            let mut r = RECT::default();
+            let _ = GetWindowRect(h, &mut r);
+            let (mon, work, scale) = primary();
+            s.shown = true;
+            s.topmost = is_topmost(h);
+            (s.panel, s.monitor, s.work, s.dpi) = (t(r), t(mon), t(work), (scale * 96.0).round() as u32);
+        }
+        // As an AppBar, the shell tells us about fullscreen apps itself.
+        s.fullscreen = !s.registered && fullscreen_in_front();
+        s
     }
 
     fn px(logical: u32, scale: f64) -> i32 {
@@ -499,6 +566,9 @@ mod win {
     pub fn fullscreen_in_front() -> bool {
         false
     }
+    pub fn scene() -> Scene {
+        Scene::default()
+    }
 }
 
 #[cfg(test)]
@@ -555,6 +625,19 @@ mod tests {
         // The desktop is as large as the screen.
         assert!(!is_fullscreen(mon, mon, false, "Progman"));
         assert!(!is_fullscreen(mon, mon, false, "RustExplorer"));
+    }
+
+    #[test]
+    fn the_watchdog_acts_only_on_change() {
+        let a = Scene { shown: true, panel: (0, 0, 540, 2088), ..Default::default() };
+        assert!(needs_check(None, &a, 0, 0), "first look");
+        assert!(!needs_check(Some(&a), &a, 0, 1));
+        assert!(needs_check(Some(&a), &Scene { fullscreen: true, ..a.clone() }, 0, 1));
+        assert!(needs_check(Some(&a), &Scene { work: (0, 0, 7680, 2088), ..a.clone() }, 0, 1));
+        assert!(needs_check(Some(&a), &a, 1, 1), "a lost strip keeps being tried");
+        assert!(needs_check(Some(&a), &a, 0, 29), "once a minute regardless");
+        let hidden = Scene::default();
+        assert!(!needs_check(Some(&hidden), &hidden, 3, 29), "nothing to do while hidden");
     }
 
     #[test]

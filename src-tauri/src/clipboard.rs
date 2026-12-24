@@ -10,7 +10,7 @@ use crate::error::{AppError, AppResult};
 use crate::vault::SecretKey;
 use std::sync::Mutex;
 
-/// Sequence number right after our last copy, for clearing on quit.
+/// Sequence number right after our last copy, until it is off the clipboard.
 static PENDING: Mutex<Option<u32>> = Mutex::new(None);
 
 #[cfg(windows)]
@@ -26,9 +26,9 @@ mod win {
     use windows::core::w;
     use zeroize::Zeroizing;
 
-    fn open(hwnd: isize) -> AppResult<()> {
+    fn open(hwnd: isize, tries: u32) -> AppResult<()> {
         // Another app may hold the clipboard for a moment.
-        for _ in 0..10 {
+        for _ in 0..tries {
             if unsafe { OpenClipboard(Some(HWND(hwnd as *mut _))) }.is_ok() {
                 return Ok(());
             }
@@ -64,7 +64,7 @@ mod win {
         let text_bytes = unsafe { std::slice::from_raw_parts(text.as_ptr() as *const u8, text.len() * 2) };
         let zero = 0u32.to_le_bytes();
 
-        open(hwnd)?;
+        open(hwnd, 10)?;
         let result = unsafe {
             (|| -> AppResult<()> {
                 EmptyClipboard().map_err(|_| AppError::Invalid("Couldn't clear the clipboard.".into()))?;
@@ -88,15 +88,21 @@ mod win {
         Ok(unsafe { GetClipboardSequenceNumber() })
     }
 
-    pub fn clear_if_unchanged(hwnd: isize, seq: u32) -> bool {
+    /// Whether the key is off the clipboard: cleared now, or replaced by
+    /// something else. False when another app wouldn't let go of it.
+    pub fn clear_if_unchanged(hwnd: isize, seq: u32, tries: u32) -> bool {
         unsafe {
-            if GetClipboardSequenceNumber() != seq || open(hwnd).is_err() {
+            if GetClipboardSequenceNumber() != seq {
+                return true;
+            }
+            if open(hwnd, tries).is_err() {
                 return false;
             }
-            let _ = EmptyClipboard();
+            // It may have changed while we waited.
+            let gone = GetClipboardSequenceNumber() != seq || EmptyClipboard().is_ok();
             let _ = CloseClipboard();
+            gone
         }
-        true
     }
 }
 
@@ -106,8 +112,8 @@ mod win {
     pub fn set_secret(_: isize, _: &SecretKey) -> AppResult<u32> {
         Err(AppError::Invalid("Clipboard is only implemented on Windows.".into()))
     }
-    pub fn clear_if_unchanged(_: isize, _: u32) -> bool {
-        false
+    pub fn clear_if_unchanged(_: isize, _: u32, _: u32) -> bool {
+        true
     }
 }
 
@@ -118,29 +124,39 @@ pub fn set_secret(hwnd: isize, secret: &SecretKey) -> AppResult<u32> {
     Ok(seq)
 }
 
-/// Main thread only.
-pub fn clear_if_unchanged(hwnd: isize, seq: u32) -> bool {
-    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-    if *pending == Some(seq) {
-        *pending = None;
+/// Main thread only. False means: still there, try again.
+fn clear_if_unchanged(hwnd: isize, seq: u32) -> bool {
+    let gone = win::clear_if_unchanged(hwnd, seq, 2);
+    if gone {
+        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        if *pending == Some(seq) {
+            *pending = None;
+        }
     }
-    drop(pending);
-    win::clear_if_unchanged(hwnd, seq)
+    gone
 }
 
 /// On quit: don't leave a key behind if it's still on the clipboard.
 pub fn clear_pending(hwnd: isize) {
     let seq = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(seq) = seq {
-        win::clear_if_unchanged(hwnd, seq);
+        win::clear_if_unchanged(hwnd, seq, 40);
     }
 }
 
 pub fn schedule_clear(app: tauri::AppHandle, hwnd: isize, seq: u32, secs: u32) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(u64::from(secs)));
-        let _ = app.run_on_main_thread(move || {
-            clear_if_unchanged(hwnd, seq);
-        });
+        // Keeps at it while another app holds the clipboard.
+        loop {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let sent = app.run_on_main_thread(move || {
+                let _ = tx.send(clear_if_unchanged(hwnd, seq));
+            });
+            if sent.is_err() || rx.recv().unwrap_or(true) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
     });
 }

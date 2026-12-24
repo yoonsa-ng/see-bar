@@ -80,6 +80,7 @@ pub async fn add_key(
 ) -> AppResult<AddOutcome> {
     let secret = SecretKey::new(secret);
     keys::precheck(&provider_id, &label, &secret)?;
+    let budget = keys::check_budget(budget)?;
     let admin = admin_secret.map(SecretKey::new).filter(|a| !a.expose().is_empty());
     if let Some(a) = &admin {
         if !crate::providers::needs_admin(&provider_id) {
@@ -101,21 +102,25 @@ pub async fn add_key(
     let has_admin = admin.is_some();
     let id = {
         let conn = state.conn();
-        let row = keys::insert(&conn, new)?;
-        if let Some(a) = admin {
-            keys::set_admin(&conn, row.id, a)?;
-        }
-        if budget.is_some() {
-            keys::set_budget(&conn, row.id, budget)?;
-        }
-        if let Some(r) = reading {
-            let now = chrono::Utc::now();
-            crate::db::snapshots::insert(&conn, row.id, &r, now)?;
-            keys::mark_checked(&conn, row.id, &crate::providers::iso(now), None)?;
-        }
-        let toast = crate::alerts::evaluate(&conn, row.id)?;
-        crate::alerts::publish(&app, &conn, toast);
-        row.id
+        // All or nothing: an error must never leave a half-added key behind.
+        let id = db::atomic(&conn, || {
+            let id = keys::insert(&conn, new)?.id;
+            if let Some(a) = admin {
+                keys::set_admin(&conn, id, a)?;
+            }
+            if budget.is_some() {
+                keys::set_budget(&conn, id, budget)?;
+            }
+            if let Some(r) = reading {
+                let now = chrono::Utc::now();
+                crate::db::snapshots::insert(&conn, id, &r, now)?;
+                keys::mark_checked(&conn, id, &crate::providers::iso(now), None)?;
+            }
+            Ok(id)
+        })?;
+        let toast = crate::alerts::evaluate(&conn, id)?;
+        crate::alerts::publish(&app, toast);
+        id
     };
     let note = if has_admin { bind_admin(&app, &state, id).await } else { None };
     let row = keys::get(&state.conn(), id)?;
@@ -188,7 +193,7 @@ pub async fn set_admin_key(
             keys::mark_checked(&conn, id, &crate::providers::iso(now), None)?;
         }
         let toast = crate::alerts::evaluate(&conn, id)?;
-        crate::alerts::publish(&app, &conn, toast);
+        crate::alerts::publish(&app, toast);
     }
     let note = bind_admin(&app, &state, id).await;
     Ok(AddOutcome { row: Some(keys::get(&state.conn(), id)?), check_error: None, note })
@@ -198,14 +203,14 @@ pub async fn set_admin_key(
 pub fn remove_admin_key(app: tauri::AppHandle, state: State<'_, AppState>, id: i64) -> AppResult<keys::KeyRow> {
     let conn = state.conn();
     let row = keys::remove_admin(&conn, id)?;
-    crate::alerts::publish(&app, &conn, None);
+    crate::alerts::publish(&app, None);
     Ok(row)
 }
 
 /// Re-checks the alert after a setting that moves "left" or the threshold.
 fn after_change(app: &tauri::AppHandle, conn: &rusqlite::Connection, id: i64) -> AppResult<keys::KeyRow> {
     let toast = crate::alerts::evaluate(conn, id)?;
-    crate::alerts::publish(app, conn, toast);
+    crate::alerts::publish(app, toast);
     keys::get(conn, id)
 }
 
@@ -259,7 +264,7 @@ pub async fn rename_key(state: State<'_, AppState>, id: i64, label: String) -> A
 pub async fn remove_key(app: tauri::AppHandle, state: State<'_, AppState>, id: i64) -> AppResult<()> {
     let conn = state.conn();
     keys::remove(&conn, id)?;
-    crate::alerts::publish(&app, &conn, None);
+    crate::alerts::publish(&app, None);
     Ok(())
 }
 
@@ -316,6 +321,12 @@ pub fn dock_preview_width(width: u32) {
     dock::preview_width(width)
 }
 
+/// Nobody is using the panel (or they are again): see `shell::webview`.
+#[tauri::command]
+pub fn panel_resting(app: tauri::AppHandle, resting: bool) {
+    crate::shell::webview::rest(&app, resting && !crate::session::is_unlocked());
+}
+
 #[tauri::command]
 pub fn hide_panel(app: tauri::AppHandle) {
     crate::shell::hide(&app)
@@ -367,15 +378,36 @@ async fn unlock(app: &tauri::AppHandle, state: &State<'_, AppState>) -> AppResul
 /// The vault master key, unlocking or (first use) setting up the Windows
 /// Hello key: Windows asks for a gesture to create it, and once more to prove
 /// the master key opens before anything is sealed under it.
+///
+/// Setting up replaces the Hello key for good, so it never happens while keys
+/// sealed under the present one might still open.
 async fn ensure_master(app: &tauri::AppHandle, state: &State<'_, AppState>) -> AppResult<Master> {
+    /// One caller at a time: two setups at once would each make a master key.
+    static SETUP: std::sync::LazyLock<tauri::async_runtime::Mutex<()>> =
+        std::sync::LazyLock::new(|| tauri::async_runtime::Mutex::new(()));
+    let _one = SETUP.lock().await;
     if let Some(m) = session::master() {
         return Ok(m);
     }
     let wrapped = bound::wrapped_master(&state.conn())?;
-    if wrapped.is_some() && ngc::state().is_ok() {
-        unlock(app, state).await?;
-        return session::master().ok_or(AppError::Locked);
+    if wrapped.is_some() {
+        let hello = ngc::state();
+        if hello.is_ok() {
+            unlock(app, state).await?;
+            if let Some(m) = session::master() {
+                return Ok(m);
+            }
+        }
+        if !may_replace(hello, keys::any_bound(&state.conn())?) {
+            return Err(AppError::Vault(
+                "Windows Hello couldn't open See Bar's key, so nothing was changed. Lock See Bar and try again. If you reset Hello or its PIN, first remove the keys that require Windows Hello".into(),
+            ));
+        }
+        // Stale from here on. Dropped before the new key exists, so stopping
+        // halfway leaves the plain Hello check working.
+        bound::clear_wrapped_master(&state.conn())?;
     }
+    let _prompt = session::prompting().await;
     let hwnd = dock::hwnd();
     let joined = |e: tauri::Error| AppError::Invalid(format!("Hello prompt failed: {e}"));
     tauri::async_runtime::spawn_blocking(move || {
@@ -401,6 +433,12 @@ async fn ensure_master(app: &tauri::AppHandle, state: &State<'_, AppState>) -> A
     };
     session::unlock_with_master(minutes, master.clone());
     Ok(master)
+}
+
+/// Whether setup may replace a Hello key that didn't yield the master key:
+/// when Windows says it no longer exists, or when nothing is sealed under it.
+fn may_replace(hello: Result<(), ngc::Missing>, any_bound: bool) -> bool {
+    hello == Err(ngc::Missing::NotCreated) || !any_bound
 }
 
 /// Turns Windows Hello protection on or off for one stored key: the row's
@@ -535,8 +573,30 @@ pub async fn export_vault(app: tauri::AppHandle, state: State<'_, AppState>, pas
     let sealed = tauri::async_runtime::spawn_blocking(move || crate::vault::export::seal(&passphrase, &payload))
         .await
         .map_err(joined)??;
-    std::fs::write(&path, sealed)?;
+    if sealed.len() as u64 > MAX_EXPORT {
+        return Err(AppError::Invalid("This vault is too large to export.".into()));
+    }
+    replace_file(&path, &sealed)?;
     Ok(Some(Exported { path: path.display().to_string(), keys: n }))
+}
+
+/// The largest export file read back, and so the largest written.
+const MAX_EXPORT: u64 = 256 * 1024 * 1024;
+
+/// Writes beside `path`, then swaps it in: a full disk or a crash halfway
+/// never costs the older export of the same name.
+fn replace_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".part");
+    let part = path.with_file_name(name);
+    let done = std::fs::File::create(&part)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&part, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
 }
 
 /// Hello-gated: reads an export the user picks and adds its keys (duplicates
@@ -564,7 +624,7 @@ pub async fn import_vault(
     .map_err(joined)?;
     let Some(picked) = picked else { return Ok(None) };
     let path = picked.into_path().map_err(|_| AppError::Invalid("Pick a file on this PC.".into()))?;
-    if std::fs::metadata(&path)?.len() > 64 * 1024 * 1024 {
+    if std::fs::metadata(&path)?.len() > MAX_EXPORT {
         return Err(AppError::Invalid("That file is too large to be a See Bar export.".into()));
     }
     let bytes = std::fs::read(&path)?;
@@ -574,9 +634,16 @@ pub async fn import_vault(
 
     // Seal keys the file marks Hello-protected; if Hello can't be set up,
     // they arrive DPAPI-only and the result says how many.
+    let any_bound = keys::any_bound(&state.conn())?;
     let master = match session::master() {
         Some(m) => Some(m),
-        None if crate::db::transfer::wants_binding(&payload) => ensure_master(&app, &state).await.ok(),
+        None if any_bound || crate::db::transfer::wants_binding(&payload) => match ensure_master(&app, &state).await {
+            Ok(m) => Some(m),
+            // Cancelled: without the master key the bound keys here can't be
+            // compared, and would arrive a second time.
+            Err(e @ AppError::Invalid(_)) if any_bound => return Err(e),
+            Err(_) => None,
+        },
         None => None,
     };
     let result = {
@@ -584,8 +651,11 @@ pub async fn import_vault(
         let r = crate::db::transfer::apply(&conn, &payload, master.as_ref())?;
         for row in keys::list(&conn)? {
             let toast = crate::alerts::evaluate(&conn, row.id)?;
-            crate::alerts::publish(&app, &conn, toast);
+            if toast.is_some() {
+                crate::alerts::publish(&app, toast);
+            }
         }
+        crate::alerts::publish(&app, None);
         r
     };
     let refresh = app.clone();
@@ -725,4 +795,34 @@ pub async fn open_claude_usage(app: tauri::AppHandle) -> AppResult<()> {
     }
     b.build().map_err(|e| AppError::Invalid(format!("couldn't open the usage window: {e}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hello_key_in_use_is_never_replaced() {
+        use ngc::Missing::*;
+        assert!(may_replace(Err(NotCreated), true), "Windows says it is gone");
+        assert!(may_replace(Err(Unavailable), false) && may_replace(Ok(()), false), "nothing depends on it");
+        assert!(!may_replace(Err(Unavailable), true), "may only be out of reach");
+        assert!(!may_replace(Ok(()), true));
+    }
+
+    #[test]
+    fn exports_replace_whole_files() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.seebar");
+        std::fs::write(&p, "old").unwrap();
+        replace_file(&p, b"new").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+        // The swap fails: the target is a folder with something in it.
+        let dir = d.path().join("y.seebar");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("keep"), "1").unwrap();
+        assert!(replace_file(&dir, b"new").is_err());
+        assert!(dir.join("keep").exists() && !d.path().join("y.seebar.part").exists());
+    }
 }

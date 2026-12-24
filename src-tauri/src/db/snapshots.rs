@@ -124,10 +124,27 @@ fn snap(r: &rusqlite::Row) -> rusqlite::Result<Snap> {
 /// figure. Older than that and the window would stretch well past 7 days.
 const DERIVE_SLACK_HOURS: i64 = 24;
 
+/// API snapshots older than this keep one a day: nothing the panel shows looks
+/// further back in more detail, and exports would grow without end.
+const DETAIL_DAYS: i64 = 35;
+
+/// Drops all but each day's last API snapshot from older history. Manual
+/// entries always stay.
+pub fn thin(conn: &Connection, now: DateTime<Utc>) -> AppResult<usize> {
+    Ok(conn.execute(
+        "DELETE FROM snapshots WHERE source = 'api' AND ts < ?1 AND EXISTS (
+             SELECT 1 FROM snapshots n
+             WHERE n.key_id = snapshots.key_id AND n.source = 'api'
+               AND n.ts > snapshots.ts AND n.ts < substr(snapshots.ts, 1, 10) || '~')",
+        [format!("{}T00:00:00.000Z", (now - Duration::days(DETAIL_DAYS)).format("%Y-%m-%d"))],
+    )?)
+}
+
 /// Spend between `from` and now from balance snapshots: every drop counts as
 /// use, every rise as a top-up (excluded from use). Uses the last snapshot
-/// before `from` as the base; without one, the window starts at the first
-/// snapshot inside it (`since`).
+/// before `from` as the base. `since` says where the window really starts when
+/// that isn't `from`: at the first snapshot inside it when there is no base, or
+/// at a base from well before it.
 pub struct DeltaSpend {
     pub spend: f64,
     pub top_ups: f64,
@@ -141,7 +158,10 @@ fn delta_spend(conn: &Connection, key_id: i64, from: DateTime<Utc>, currency: &s
         .optional()?;
     let mut stmt = conn.prepare(&format!("{COLS} AND ts >= ?2 AND currency = ?3 ORDER BY ts, id"))?;
     let inside = stmt.query_map(params![key_id, from_s, currency], snap)?.collect::<Result<Vec<_>, _>>()?;
-    let since = if base.is_none() { inside.first().map(|s| s.ts.clone()) } else { None };
+    let since = match &base {
+        None => inside.first().map(|s| s.ts.clone()),
+        Some(b) => Some(b.ts.clone()).filter(|ts| *ts < iso(from - Duration::hours(DERIVE_SLACK_HOURS))),
+    };
     let seq: Vec<f64> = base.iter().chain(inside.iter()).filter_map(|s| s.balance).collect();
     if seq.len() < 2 {
         return Ok(None);
@@ -183,7 +203,11 @@ pub fn summary(conn: &Connection, key_id: i64, now: DateTime<Utc>, ctx: KeyCtx) 
             week_since = d.since;
             derived = true;
         }
-        calendar_week = delta_spend(conn, key_id, week_start(now), &currency)?.map(|d| d.spend);
+        // Drops that may predate Monday aren't "this week".
+        let monday = week_start(now);
+        calendar_week = delta_spend(conn, key_id, monday, &currency)?
+            .filter(|d| d.since.as_ref().is_none_or(|s| *s >= iso(monday)))
+            .map(|d| d.spend);
     } else if rolling7.is_none() {
         // Counter providers (OpenRouter): growth since ~7 days ago.
         if let Some(cum_now) = w.cumulative {
@@ -209,9 +233,15 @@ pub fn summary(conn: &Connection, key_id: i64, now: DateTime<Utc>, ctx: KeyCtx) 
         (None, None, _) => (None, None),
     };
 
+    // Providers count days and months in UTC: yesterday's "today" and last
+    // month's spend say nothing about now.
+    let same = |len: usize| latest.ts.get(..len) == iso(now).get(..len);
+    let today = w.today.filter(|_| same(10));
+    let month = w.month.filter(|_| same(7));
+
     // "Left" by billing type.
     let (left, spent) = match w.left_kind {
-        LeftKind::Budget => (ctx.budget.zip(w.month).map(|(b, m)| b - m), w.month),
+        LeftKind::Budget => (ctx.budget.zip(month).map(|(b, m)| b - m), month),
         _ => (latest.balance, None),
     };
     let low = matches!((left, ctx.threshold), (Some(l), Some(t)) if l < t);
@@ -232,8 +262,8 @@ pub fn summary(conn: &Connection, key_id: i64, now: DateTime<Utc>, ctx: KeyCtx) 
         week_start: this_week,
         week_since,
         top_ups,
-        today: w.today,
-        month: w.month,
+        today,
+        month,
         org_wide: w.org_wide,
         complete_through: w.complete_through.clone(),
         source: latest.source,
@@ -410,6 +440,55 @@ mod tests {
         // Since Monday Dec 14 00:00: base 145 (Dec 13) → 138 → 135.
         assert_eq!(s.calendar_week, Some(10.0));
         assert_eq!((s.left, s.currency.as_str()), (Some(135.0), "CNY"));
+    }
+
+    #[test]
+    fn an_old_base_says_where_it_starts() {
+        let (_d, conn, id) = setup_with("mistral");
+        let now = Utc.with_ymd_and_hms(2026, 12, 23, 12, 0, 0).unwrap();
+        insert_manual(&conn, id, 50.0, "USD", now - Duration::days(40)).unwrap();
+        insert_manual(&conn, id, 20.0, "USD", now).unwrap();
+        let s = summ(&conn, id, now);
+        assert_eq!((s.rolling7, s.week_since), (Some(30.0), Some(iso(now - Duration::days(40)))));
+        assert_eq!(s.calendar_week, None);
+    }
+
+    #[test]
+    fn last_months_spend_is_not_this_months() {
+        let (_d, conn, id) = setup_with("openai");
+        let r = Reading {
+            balance: None,
+            currency: "USD".into(),
+            window: UsageWindow { left_kind: LeftKind::Budget, today: Some(7.0), month: Some(95.0), ..Default::default() },
+        };
+        insert(&conn, id, &r, Utc.with_ymd_and_hms(2026, 12, 31, 22, 0, 0).unwrap()).unwrap();
+        let ctx = KeyCtx { budget: Some(100.0), threshold: Some(10.0) };
+        let at = |t| summary(&conn, id, t, ctx).unwrap().unwrap();
+        let s = at(Utc.with_ymd_and_hms(2026, 12, 31, 23, 0, 0).unwrap());
+        assert_eq!((s.today, s.month, s.left, s.low), (Some(7.0), Some(95.0), Some(5.0), true));
+        let s = at(Utc.with_ymd_and_hms(2027, 1, 12, 9, 0, 0).unwrap());
+        assert_eq!((s.today, s.month, s.left, s.low), (None, None, None, false));
+    }
+
+    #[test]
+    fn old_history_thins_to_one_a_day() {
+        let (_d, conn, id) = setup_with("deepseek");
+        let now = Utc.with_ymd_and_hms(2026, 12, 23, 12, 0, 0).unwrap();
+        for h in 0..48 {
+            insert(&conn, id, &bal(100.0 - h as f64, "USD"), Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap() + Duration::hours(h)).unwrap();
+            insert(&conn, id, &bal(10.0, "USD"), now - Duration::hours(h)).unwrap();
+        }
+        insert_manual(&conn, id, 77.0, "USD", Utc.with_ymd_and_hms(2026, 10, 1, 5, 30, 0).unwrap()).unwrap();
+        assert_eq!(thin(&conn, now).unwrap(), 46);
+        let old: Vec<f64> = conn
+            .prepare("SELECT balance FROM snapshots WHERE ts < '2026-11' ORDER BY ts")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(old, [77.0, 77.0, 53.0]); // manual, then each day's last
+        assert_eq!(thin(&conn, now).unwrap(), 0);
     }
 
     #[test]

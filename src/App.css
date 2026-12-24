@@ -223,7 +223,7 @@ input[type="range"] { padding: 0; border: 0; background: none; accent-color: var
 .spinner {
   width: 14px; height: 14px; border-radius: 50%;
   border: 2px solid var(--line); border-top-color: var(--accent);
-  animation: spin 700ms linear infinite;
+  animation: spin 800ms steps(12) infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -241,7 +241,8 @@ select:focus { border-color: var(--accent); outline: none; }
 .fresh.warn { color: var(--warn); }
 .detail .sub { color: var(--faint); font-size: 0.78rem; }
 .warn-text { color: var(--warn); }
-.icon-btn.spinning svg { animation: spin 900ms linear infinite; }
+/* In steps: 12 redraws a turn, not one per screen refresh. */
+.icon-btn.spinning svg { animation: spin 960ms steps(12) infinite; }
 @media (prefers-reduced-motion: reduce) { .icon-btn.spinning svg { animation: none; opacity: 0.6; } }
 
 /* low balance, provenance, sparkline, reorder, admin key */

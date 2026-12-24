@@ -159,26 +159,30 @@ pub struct Target {
     pub row_id: i64,
     pub secret_id: i64,
     pub provider_id: String,
+    /// `secret_id` needs an open Windows Hello session.
+    pub bound: bool,
 }
 
 /// Tracked rows whose last attempt is older than `max_age_secs` (or never).
 pub fn due(conn: &Connection, max_age_secs: Option<i64>, only: Option<&[i64]>) -> AppResult<Vec<Target>> {
     let cutoff = max_age_secs.map(|s| crate::providers::iso(chrono::Utc::now() - chrono::Duration::seconds(s)));
     let mut stmt = conn.prepare(
-        "SELECT k.id, a.id, k.provider_id FROM keys k
+        "SELECT k.id, a.id, k.provider_id, k.wrap_version, a.wrap_version FROM keys k
          LEFT JOIN keys a ON a.parent_key_id = k.id AND a.kind = 'admin'
          WHERE k.kind = 'inference' AND (?1 IS NULL OR k.last_checked_at IS NULL OR k.last_checked_at < ?1)
          ORDER BY k.sort_order, k.id",
     )?;
     let rows = stmt
-        .query_map([cutoff], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, String>(2)?)))?
+        .query_map([cutoff], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<i64>>(4)?))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows
         .into_iter()
-        .filter(|(id, _, p)| crate::providers::supports(p) && only.is_none_or(|o| o.contains(id)))
-        .filter_map(|(id, admin, p)| {
-            let secret_id = if crate::providers::needs_admin(&p) { admin? } else { id };
-            Some(Target { row_id: id, secret_id, provider_id: p })
+        .filter(|(id, _, p, ..)| crate::providers::supports(p) && only.is_none_or(|o| o.contains(id)))
+        .filter_map(|(id, admin, p, wrap, admin_wrap)| {
+            let (secret_id, wrap) = if crate::providers::needs_admin(&p) { (admin?, admin_wrap?) } else { (id, wrap) };
+            Some(Target { row_id: id, secret_id, provider_id: p, bound: wrap == bound::WRAP_BOUND })
         })
         .collect())
 }
@@ -194,14 +198,15 @@ pub fn set_admin(conn: &Connection, parent_id: i64, secret: SecretKey) -> AppRes
     let ciphertext = dpapi::encrypt(&secret)?;
     let last4 = secret.last4();
     drop(secret);
-    let tx = conn.unchecked_transaction()?;
-    tx.execute("DELETE FROM keys WHERE parent_key_id = ?1 AND kind = 'admin'", [parent_id])?;
-    tx.execute(
-        "INSERT INTO keys (provider_id, label, ciphertext, wrap_version, last4, kind, parent_key_id, sort_order)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'admin', ?6, -1)",
-        params![parent.provider_id, format!("{} (admin)", parent.label), ciphertext, dpapi::WRAP_VERSION, last4, parent_id],
-    )?;
-    tx.commit()?;
+    super::atomic(conn, || {
+        conn.execute("DELETE FROM keys WHERE parent_key_id = ?1 AND kind = 'admin'", [parent_id])?;
+        conn.execute(
+            "INSERT INTO keys (provider_id, label, ciphertext, wrap_version, last4, kind, parent_key_id, sort_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'admin', ?6, -1)",
+            params![parent.provider_id, format!("{} (admin)", parent.label), ciphertext, dpapi::WRAP_VERSION, last4, parent_id],
+        )?;
+        Ok(())
+    })?;
     get(conn, parent_id)
 }
 
@@ -221,8 +226,13 @@ fn check_amount(v: Option<f64>, what: &str) -> AppResult<Option<f64>> {
     }
 }
 
+/// A budget as typed, checked before anything is saved.
+pub fn check_budget(v: Option<f64>) -> AppResult<Option<f64>> {
+    check_amount(v, "budget")
+}
+
 pub fn set_budget(conn: &Connection, id: i64, budget: Option<f64>) -> AppResult<KeyRow> {
-    let budget = check_amount(budget, "budget")?;
+    let budget = check_budget(budget)?;
     conn.execute("UPDATE keys SET budget = ?1 WHERE id = ?2", params![budget, id])?;
     get(conn, id)
 }
@@ -335,7 +345,18 @@ pub fn remove(conn: &Connection, id: i64) -> AppResult<()> {
 /// Decrypts one key for in-process use (copy/reveal, provider calls). A
 /// Hello-bound key needs the master key from an open unlock session.
 pub fn decrypt(conn: &Connection, id: i64) -> AppResult<SecretKey> {
-    decrypt_with(conn, id, crate::session::master().as_ref())
+    match decrypt_with(conn, id, crate::session::master().as_ref()) {
+        // Unlocked, yet no master key: "unlock to use it" would lead nowhere.
+        Err(AppError::Locked) if crate::session::is_unlocked() => Err(AppError::Vault(UNOPENABLE.into())),
+        r => r,
+    }
+}
+
+const UNOPENABLE: &str = "Windows Hello couldn't open this key. If you reset Hello or its PIN, remove this key and paste it again, or bring it back from an export";
+
+/// Whether any stored key, admin keys included, is Hello-bound.
+pub fn any_bound(conn: &Connection) -> AppResult<bool> {
+    Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM keys WHERE wrap_version = ?1)", [bound::WRAP_BOUND], |r| r.get(0))?)
 }
 
 /// `decrypt` with an explicit master key (export, tests).
@@ -398,6 +419,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open(&dir.path().join("vault.db")).unwrap();
         (dir, conn)
+    }
+
+    #[test]
+    fn due_says_which_keys_wait_for_hello() {
+        let (_d, conn) = db();
+        let id = insert(&conn, new_key("openrouter", "FAKE", "sk-or-v1-FAKEFAKE-0051")).unwrap().id;
+        assert!(!any_bound(&conn).unwrap() && !due(&conn, None, None).unwrap()[0].bound);
+        set_bound(&conn, id, true, &bound::new_master()).unwrap();
+        assert!(any_bound(&conn).unwrap() && due(&conn, None, None).unwrap()[0].bound);
     }
 
     #[test]

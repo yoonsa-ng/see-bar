@@ -151,60 +151,75 @@ pub fn listen(app: tauri::AppHandle) {
 
     tauri::async_runtime::spawn(async move {
         let name = pipe_name();
-        let mut server = match ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name) {
-            Ok(s) => s,
-            // Another See Bar (say, a dev build) already listens.
-            Err(_) => return,
-        };
+        let mut next = None;
         loop {
+            let server = match next.take() {
+                Some(s) => s,
+                None => match ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&name) {
+                    Ok(s) => s,
+                    // Another See Bar still listens (one on its way out, say).
+                    Err(_) => {
+                        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                        continue;
+                    }
+                },
+            };
             if server.connect().await.is_err() {
+                drop(server);
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 continue;
             }
             let client = server;
-            server = match ServerOptions::new().reject_remote_clients(true).create(&name) {
-                Ok(s) => s,
-                Err(_) => return,
-            };
+            // Up before this client is read, so the next one finds a pipe.
+            next = ServerOptions::new().reject_remote_clients(true).create(&name).ok();
             let mut buf = Vec::new();
             let mut limited = client.take(64 * 1024);
             if tokio::time::timeout(std::time::Duration::from_secs(2), limited.read_to_end(&mut buf)).await.is_err() {
                 continue;
             }
             let Ok(msg) = serde_json::from_slice::<PlanReading>(&buf) else { continue };
-            let state = app.state::<crate::commands::AppState>();
-            // Every report counts as a check-in (at most one write a minute).
+            // A busy session reports every few seconds, nearly always the same
+            // figures: those stop here, before any file or database is read.
             let now = Utc::now();
-            let seen_moved = {
-                let conn = state.conn();
-                let last = seen(&conn).ok().flatten().and_then(|s| DateTime::parse_from_rfc3339(&s).ok());
-                let due = last.is_none_or(|t| now - t.with_timezone(&Utc) > Duration::seconds(60));
-                if due {
-                    let _ = mark_seen(&conn, now);
-                }
-                due
-            };
-            if seen_moved {
-                let _ = app.emit("claude-plan-seen", now.to_rfc3339());
+            let reading = msg.sane(now);
+            let figures = reading.as_ref().map(|r| (r.five_hour.clone(), r.seven_day.clone()));
+            if repeats(&LAST.lock().unwrap_or_else(|e| e.into_inner()), &figures, now) {
+                continue;
             }
-            let Some(reading) = msg.sane(now) else { continue };
-            let changed = {
+            let state = app.state::<crate::commands::AppState>();
+            // Taken off the panel: a session still running the plugin must not
+            // bring the row back.
+            if !shown(&state.conn()).unwrap_or(false) && !link().is_ok_and(|l| l.connected) {
+                continue;
+            }
+            // Every report counts as a check-in.
+            let saved = {
                 let conn = state.conn();
-                let old = load(&conn).ok().flatten();
-                let changed = old.as_ref().map(|o| (&o.five_hour, &o.seven_day)) != Some((&reading.five_hour, &reading.seven_day));
-                // Keep `at` fresh at most once a minute when nothing moved.
-                let stale = old
-                    .and_then(|o| DateTime::parse_from_rfc3339(&o.at).ok())
-                    .is_none_or(|t| Utc::now() - t.with_timezone(&Utc) > Duration::seconds(60));
-                if changed || stale {
-                    let _ = save(&conn, &reading);
-                }
-                changed || stale
+                crate::db::atomic(&conn, || {
+                    mark_seen(&conn, now)?;
+                    reading.as_ref().map_or(Ok(()), |r| save(&conn, r))
+                })
             };
-            if changed {
-                let _ = app.emit("claude-plan", &reading);
+            if saved.is_ok() {
+                *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((figures, now));
+            }
+            let _ = app.emit("claude-plan-seen", now.to_rfc3339());
+            if let Some(r) = &reading {
+                let _ = app.emit("claude-plan", r);
             }
         }
     });
+}
+
+type Figures = Option<(Option<PlanWindow>, Option<PlanWindow>)>;
+
+/// The figures last stored, and when.
+static LAST: std::sync::Mutex<Option<(Figures, DateTime<Utc>)>> = std::sync::Mutex::new(None);
+
+/// Nothing new: the same figures as stored within the last 5 minutes. A report
+/// without figures (before a session's first reply) says nothing new either.
+fn repeats(last: &Option<(Figures, DateTime<Utc>)>, figures: &Figures, now: DateTime<Utc>) -> bool {
+    last.as_ref().is_some_and(|(f, at)| (figures.is_none() || f == figures) && (Duration::zero()..Duration::minutes(5)).contains(&(now - *at)))
 }
 
 #[cfg(not(windows))]
@@ -228,6 +243,7 @@ pub fn save(conn: &Connection, r: &PlanReading) -> AppResult<()> {
 }
 
 pub fn forget(conn: &Connection) -> AppResult<()> {
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
     conn.execute("DELETE FROM settings WHERE key IN (?1, ?2)", params![KEY, SEEN])?;
     Ok(())
 }
@@ -415,6 +431,21 @@ mod tests {
         let (line, r) = parse_input("not json", now());
         assert_eq!(line, "See Bar");
         assert!(r.is_none());
+    }
+
+    #[test]
+    fn repeated_reports_are_dropped_for_five_minutes() {
+        let w = |used_pct| Some(PlanWindow { used_pct, resets_at: None });
+        let same: Figures = Some((w(30.0), w(31.0)));
+        let last = Some((same.clone(), now()));
+        let soon = now() + Duration::seconds(20);
+        assert!(!repeats(&None, &same, soon), "the first report always counts");
+        assert!(repeats(&last, &same, soon));
+        assert!(repeats(&last, &None, soon), "no figures says nothing new");
+        assert!(!repeats(&last, &Some((w(31.0), w(31.0))), soon), "a new figure shows at once");
+        assert!(!repeats(&last, &same, now() + Duration::minutes(5)));
+        assert!(!repeats(&last, &same, now() - Duration::hours(1)), "the clock was set back");
+        assert!(!repeats(&Some((None, now())), &same, soon), "first figures of a session");
     }
 
     #[test]

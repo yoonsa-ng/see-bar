@@ -56,15 +56,27 @@ pub fn any_low(conn: &Connection) -> bool {
     keys::list(conn).map(|rows| rows.iter().any(|r| r.usage.as_ref().is_some_and(|u| u.low))).unwrap_or(false)
 }
 
-/// Shows the toast (if any) and refreshes the tray badge.
-pub fn publish(app: &tauri::AppHandle, conn: &Connection, toast: Option<Toast>) {
+/// Shows the toast (if any) and refreshes the tray badge. Safe to call while
+/// holding the database lock: tray calls wait for the main thread, which may
+/// itself be waiting for that lock, so the badge is worked out there, later.
+pub fn publish(app: &tauri::AppHandle, toast: Option<Toast>) {
     if let Some(t) = toast {
         use tauri_plugin_notification::NotificationExt;
         #[cfg(debug_assertions)]
         eprintln!("[alert] toast: {} | {}", t.title, t.body);
         let _ = app.notification().builder().title(&t.title).body(&t.body).show();
     }
-    crate::shell::tray::set_low(app, any_low(conn));
+    let app = app.clone();
+    // Spawned first: called on the main thread, the closure would run at once,
+    // inside the caller's lock.
+    tauri::async_runtime::spawn(async move {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            use tauri::Manager;
+            let low = any_low(&handle.state::<crate::commands::AppState>().conn());
+            crate::shell::tray::set_low(&handle, low);
+        });
+    });
 }
 
 #[cfg(test)]

@@ -42,6 +42,7 @@ export function Backup({ onImported }: { onImported: () => void }) {
         if (r) {
           const parts = [`Added ${r.added}`];
           if (r.skipped) parts.push(`skipped ${r.skipped} already here`);
+          if (r.unsupported) parts.push(`left out ${r.unsupported} from services this version of See Bar doesn't know`);
           let msg = parts.join(", ") + ".";
           if (r.unbound) msg += ` ${r.unbound} key${r.unbound === 1 ? " was" : "s were"} saved without Windows Hello protection; turn it on in the key's details.`;
           setDone(msg);

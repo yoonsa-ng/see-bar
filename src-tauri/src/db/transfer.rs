@@ -7,7 +7,7 @@ use crate::error::{AppError, AppResult};
 use crate::vault::SecretKey;
 use crate::vault::bound::Master;
 use rusqlite::{Connection, params};
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroizing;
 
 /// Serializes a key for the encrypted payload only.
@@ -16,6 +16,11 @@ impl Serialize for Plain {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(self.0.expose())
     }
+}
+
+/// Reads a key straight into the type that wipes itself.
+fn secret<'de, D: Deserializer<'de>>(d: D) -> Result<SecretKey, D::Error> {
+    String::deserialize(d).map(SecretKey::new)
 }
 
 #[derive(Serialize)]
@@ -65,7 +70,8 @@ struct OutPayload {
 struct InKey {
     provider_id: String,
     label: String,
-    secret: String,
+    #[serde(deserialize_with = "secret")]
+    secret: SecretKey,
     custom_name: Option<String>,
     custom_base_url: Option<String>,
     logo: Option<String>,
@@ -84,7 +90,8 @@ struct InKey {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InAdmin {
-    secret: String,
+    #[serde(deserialize_with = "secret")]
+    secret: SecretKey,
     #[serde(default)]
     bound: bool,
 }
@@ -135,7 +142,27 @@ pub fn build(conn: &Connection, master: Option<&Master>) -> AppResult<(Zeroizing
     }
     let n = out.len();
     let payload = OutPayload { exported_at: crate::providers::iso(chrono::Utc::now()), keys: out };
-    Ok((Zeroizing::new(serde_json::to_vec(&payload).expect("payload serializes")), n))
+    Ok((wiped_json(&payload), n))
+}
+
+/// JSON in a buffer sized beforehand: one that grew would leave copies of the
+/// keys behind in freed memory.
+fn wiped_json(v: &impl Serialize) -> Zeroizing<Vec<u8>> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut size = Count(0);
+    serde_json::to_writer(&mut size, v).expect("payload serializes");
+    let mut out = Zeroizing::new(Vec::with_capacity(size.0));
+    serde_json::to_writer(&mut *out, v).expect("payload serializes");
+    out
 }
 
 #[derive(Debug, Default, Serialize, PartialEq)]
@@ -146,6 +173,8 @@ pub struct Imported {
     pub skipped: usize,
     /// Marked Hello-protected in the file but saved without it.
     pub unbound: usize,
+    /// Left out: for a provider this version doesn't know.
+    pub unsupported: usize,
     pub exported_at: Option<String>,
 }
 
@@ -158,6 +187,8 @@ pub fn wants_binding(payload: &[u8]) -> bool {
 
 /// Adds the payload's keys after the existing ones. `master` seals keys
 /// marked Hello-bound; without it they are saved DPAPI-only and counted.
+/// All or nothing: after an error the vault is as it was, so a retry brings
+/// everything, admin keys and history included.
 pub fn apply(conn: &Connection, payload: &[u8], master: Option<&Master>) -> AppResult<Imported> {
     let p: InPayload =
         serde_json::from_slice(payload).map_err(|_| AppError::Invalid("The export's contents aren't readable.".into()))?;
@@ -170,9 +201,18 @@ pub fn apply(conn: &Connection, payload: &[u8], master: Option<&Master>) -> AppR
     }
     let mut next_order: i64 = conn.query_row("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM keys", [], |r| r.get(0))?;
     let mut res = Imported { exported_at: p.exported_at, ..Default::default() };
-    // Not one transaction (key writes nest their own); a failed import is
-    // safe to retry, since keys already added are skipped as duplicates.
-    let tx = conn;
+    super::atomic(conn, || add_all(conn, p.keys, &existing, &mut next_order, master, &mut res))?;
+    Ok(res)
+}
+
+fn add_all(
+    tx: &Connection,
+    incoming: Vec<InKey>,
+    existing: &[(String, Zeroizing<String>)],
+    next_order: &mut i64,
+    master: Option<&Master>,
+    res: &mut Imported,
+) -> AppResult<()> {
     // Seals `id` when the file asks for it; returns 1 if it couldn't.
     let bind = |id: i64, want: bool| -> AppResult<usize> {
         match (want, master) {
@@ -181,8 +221,12 @@ pub fn apply(conn: &Connection, payload: &[u8], master: Option<&Master>) -> AppR
             _ => Ok(0),
         }
     };
-    for k in p.keys {
-        let secret = SecretKey::new(k.secret);
+    for k in incoming {
+        if super::catalog::find(&k.provider_id).is_none() {
+            res.unsupported += 1;
+            continue;
+        }
+        let secret = k.secret;
         if existing.iter().any(|(pid, s)| *pid == k.provider_id && s.as_str() == secret.expose()) {
             res.skipped += 1;
             continue;
@@ -194,19 +238,20 @@ pub fn apply(conn: &Connection, payload: &[u8], master: Option<&Master>) -> AppR
                 label: k.label,
                 secret,
                 custom_name: k.custom_name,
-                custom_base_url: k.custom_base_url,
+                // Older versions took any text here. The key matters more.
+                custom_base_url: k.custom_base_url.filter(|s| crate::logo::website(s).is_some()),
             },
         )?;
         tx.execute(
             "UPDATE keys SET budget = ?1, low_balance_threshold = ?2, validated = ?3, sort_order = ?4,
                     created_at = COALESCE(?5, created_at), logo = ?6
              WHERE id = ?7",
-            params![k.budget, k.low_balance_threshold, k.validated, next_order, k.created_at, k.logo.filter(|l| l.starts_with("data:image/")), row.id],
+            params![k.budget, k.low_balance_threshold, k.validated, *next_order, k.created_at, k.logo.filter(|l| l.starts_with("data:image/")), row.id],
         )?;
-        next_order += 1;
+        *next_order += 1;
         res.unbound += bind(row.id, k.bound)?;
         if let Some(a) = k.admin {
-            keys::set_admin(tx, row.id, SecretKey::new(a.secret))?;
+            keys::set_admin(tx, row.id, a.secret)?;
             let admin_id = keys::admin_child(tx, row.id)?.ok_or(AppError::NotFound)?;
             res.unbound += bind(admin_id, a.bound)?;
         }
@@ -218,7 +263,7 @@ pub fn apply(conn: &Connection, payload: &[u8], master: Option<&Master>) -> AppR
         }
         res.added += 1;
     }
-    Ok(res)
+    Ok(())
 }
 
 #[cfg(all(test, windows))]
@@ -278,5 +323,41 @@ mod tests {
         let c = open(&d3.path().join("c.db")).unwrap();
         let r = apply(&c, &payload, None).unwrap();
         assert_eq!((r.added, r.unbound), (3, 1));
+    }
+
+    #[test]
+    fn a_failed_import_leaves_nothing_and_retries_whole() {
+        let d = tempfile::tempdir().unwrap();
+        let c = open(&d.path().join("v.db")).unwrap();
+        let m = new_master();
+        let payload = serde_json::json!({"exportedAt": null, "keys": [
+            {"providerId": "openai", "label": "FAKE a", "secret": "sk-proj-FAKEFAKE-0041", "budget": 100.0, "bound": true,
+             "admin": {"secret": "sk-admin-FAKEFAKE-0042", "bound": true},
+             "snapshots": [{"ts": "2026-12-01T00:00:00.000Z", "balance": 1.0, "currency": "USD", "usageWindowJson": null, "source": "manual"}]},
+        ]})
+        .to_string();
+        c.execute_batch("CREATE TRIGGER boom BEFORE INSERT ON keys WHEN NEW.kind = 'admin' BEGIN SELECT RAISE(ABORT, 'disk'); END;").unwrap();
+        assert!(apply(&c, payload.as_bytes(), Some(&m)).is_err());
+        assert!(keys::list(&c).unwrap().is_empty(), "no half-imported key");
+        c.execute_batch("DROP TRIGGER boom;").unwrap();
+        let r = apply(&c, payload.as_bytes(), Some(&m)).unwrap();
+        assert_eq!((r.added, r.skipped), (1, 0));
+        let row = &keys::list(&c).unwrap()[0];
+        assert_eq!((row.budget, row.admin_bound, row.usage.is_some()), (Some(100.0), Some(true), true));
+    }
+
+    #[test]
+    fn one_odd_entry_does_not_block_the_rest() {
+        let d = tempfile::tempdir().unwrap();
+        let c = open(&d.path().join("v.db")).unwrap();
+        let payload = serde_json::json!({"exportedAt": null, "keys": [
+            {"providerId": "custom", "label": "FAKE old", "secret": "FAKEFAKE-0043", "customName": "Old", "customBaseUrl": "my office gateway"},
+            {"providerId": "from-the-future", "label": "FAKE new", "secret": "FAKEFAKE-0044"},
+            {"providerId": "deepseek", "label": "FAKE after", "secret": "sk-FAKEFAKE-0045"},
+        ]})
+        .to_string();
+        let r = apply(&c, payload.as_bytes(), None).unwrap();
+        assert_eq!((r.added, r.unsupported), (2, 1));
+        assert_eq!(keys::list(&c).unwrap()[0].custom_base_url, None);
     }
 }

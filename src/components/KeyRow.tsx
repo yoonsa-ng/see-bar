@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
+import { useSecondsLeft } from "../lib/lock";
 import { errorText, ipc, type KeyRow as Row, type Spend, type UsageSummary } from "../lib/ipc";
 import { addedOn, ago, CREDITS, mask, money, openCodeId, OTHER, providerNote, usesAdminKey, usesBudget, utcDay } from "../lib/format";
 import { ProviderMark } from "./ProviderMark";
@@ -6,8 +7,8 @@ import { CopyIcon } from "./Icons";
 import { Limits, SpendFigures, totals, windowLabel } from "./PlanRows";
 import { AdminKey, AlertThreshold, Budget, HelloSwitch, ManualBalance, Sparkline, Website } from "./KeyExtras";
 
-/** Copy feedback for this row: seconds until the clipboard clears, or "never". */
-export type CopyState = { clearsIn: number | "never" } | null;
+/** `until`: when the clipboard is cleared (ms), or null for never. */
+export type CopyState = { until: number | null } | null;
 
 interface Props {
   row: Row;
@@ -27,6 +28,10 @@ interface Props {
   dragHandle?: React.ReactNode;
 }
 
+function ClearsIn({ until }: { until: number }) {
+  return <>clears in {useSecondsLeft(until)}s</>;
+}
+
 export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRefresh, openCode, onToggle, onChanged, onRemoved, dragHandle }: Props) {
   const mine = openCode?.filter((s) => s.provider === openCodeId(row.providerId)) ?? [];
   const via = mine.length > 0 ? totals(mine) : null;
@@ -40,6 +45,8 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
   const [busy, setBusy] = useState(false);
   const [copying, setCopying] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const openRef = useRef(expanded);
+  openRef.current = expanded;
 
   // Re-mask whenever the row closes or the vault locks.
   useEffect(() => {
@@ -53,7 +60,14 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
   useEffect(() => {
     if (!unlocked) setRevealed(null);
   }, [unlocked]);
-  useEffect(() => () => setRevealed(null), []);
+  // Nor does a hidden panel keep a key on screen.
+  useEffect(() => {
+    const mask = () => {
+      if (document.visibilityState !== "visible") setRevealed(null);
+    };
+    document.addEventListener("visibilitychange", mask);
+    return () => document.removeEventListener("visibilitychange", mask);
+  }, []);
 
   useEffect(() => {
     if (editing) inputRef.current?.select();
@@ -75,7 +89,9 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
     setBusy(true);
     setError(null);
     try {
-      setRevealed(await ipc.revealKey(row.id));
+      const key = await ipc.revealKey(row.id);
+      // Closed, or locked again, while Windows Hello was asking: stay masked.
+      if (openRef.current && (await ipc.lockStatus()).unlocked) setRevealed(key);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -122,7 +138,7 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
             <span className="label">{row.label}</span>
             {copy ? (
               <span className="copied-note" role="status">
-                Copied — {copy.clearsIn === "never" ? "stays on clipboard" : `clears in ${copy.clearsIn}s`}
+                Copied — {copy.until === null ? "stays on clipboard" : <ClearsIn until={copy.until} />}
               </span>
             ) : (
               <span className="masked">
@@ -280,6 +296,14 @@ export function provenance(u: UsageSummary): "exact" | "derived" | "manual" {
   return "exact";
 }
 
+const shortDay = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+/** Where a balance-drop figure starts, when that is well over 7 days back. */
+function longSince(u: UsageSummary | null): string | null {
+  const days = u?.weekSince ? (Date.now() - new Date(u.weekSince).getTime()) / 86400_000 : 0;
+  return days > 8 ? u!.weekSince : null;
+}
+
 function leftLabel(u: UsageSummary | null): string {
   if (u?.leftKind === "limit") return u.currency === CREDITS ? "left" : "cap left";
   if (u?.leftKind === "budget") return u.budget === null ? "month" : "budget left";
@@ -316,9 +340,9 @@ function Figures({ row, via }: { row: Row; via: { days7: number; days30: number 
         <span className="fig-k">{leftLabel(u)}</span>
         <span className={`fig-v${u?.low ? " amber" : ""}`}>{!u ? "…" : leftValue(u)}</span>
       </span>
-      <span className="fig" title={u?.weekBasis ? BASIS[u.weekBasis] : "Not enough history yet"}>
+      <span className="fig" title={longSince(u) ? "Balance drops since the last balance before this one; top-ups excluded" : u?.weekBasis ? BASIS[u.weekBasis] : "Not enough history yet"}>
         <span className="fig-k">
-          {u?.weekBasis === "calendar" ? "since Mon" : "7 days"}
+          {u?.weekBasis === "calendar" ? "since Mon" : longSince(u) ? `since ${shortDay(longSince(u)!)}` : "7 days"}
           {prov && prov !== "exact" && <span className={`prov ${prov}`}>{prov === "derived" ? "≈" : "m"}</span>}
         </span>
         <span className="fig-v">{!u ? "…" : u.week === null ? "—" : money(u.week, u.currency)}</span>
@@ -355,7 +379,6 @@ function UsageDetail({ row, refreshing, onRefresh }: { row: Row; refreshing: boo
   const u = row.usage;
   const c = u?.currency ?? "USD";
   const rollingFrom = u ? new Date(new Date(u.historySince).getTime() + 7 * 86400_000) : null;
-  const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   return (
     <>
       {u && u.limits.length > 0 && (
@@ -407,21 +430,21 @@ function UsageDetail({ row, refreshing, onRefresh }: { row: Row; refreshing: boo
             )}
             {u.source === "manual" && <span className="prov-tag manual">manual</span>}
           </dd>
-          <dt>Last 7 days</dt>
+          <dt>{longSince(u) ? `Since ${shortDay(longSince(u)!)}` : "Last 7 days"}</dt>
           <dd>
             {u.rolling7 !== null ? money(u.rolling7, c) : "—"}
             {u.rolling7 !== null && <span className={`prov-tag ${provenance(u)}`}>{provenance(u)}</span>}
             <span className="sub">
               {u.rolling7 !== null
                 ? u.weekBasis === "derived" || u.weekBasis === "manual"
-                  ? `${u.weekSince ? ` since ${day(u.weekSince)} (first ${u.weekBasis === "manual" ? "entry" : "snapshot"})` : ""}, from balance drops`
+                  ? `${u.weekSince ? ` since ${shortDay(u.weekSince)} (${longSince(u) ? "previous" : "first"} ${u.weekBasis === "manual" ? "entry" : "snapshot"})` : ""}, from balance drops`
                   : u.rolling7Derived
                     ? " from snapshots"
                     : " reported"
                 : u.weekBasis === "derived" || u.weekBasis === "manual"
                   ? " needs two balances to compare"
                   : rollingFrom
-                    ? ` from ${day(rollingFrom.toISOString())}, once a week of history exists`
+                    ? ` from ${shortDay(rollingFrom.toISOString())}, once a week of history exists`
                     : ""}
             </span>
           </dd>

@@ -35,11 +35,13 @@ zeroize = { version = "1", features = ["zeroize_derive"] }
 thiserror = "2"
 # Provider calls. Schannel TLS: Windows cert store, no C toolchain needs.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "query", "system-proxy"] }
-tokio = { version = "1", features = ["time", "net", "io-util", "macros"] }
+tokio = { version = "1", features = ["time", "net", "io-util", "macros", "sync", "rt-multi-thread"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-future = "0.3"
+# The web view's memory level and suspend; the version Tauri uses.
+webview2-com = "0.39"
 windows = { version = "0.62", features = [
     "Foundation",
     "Security_Credentials_UI",

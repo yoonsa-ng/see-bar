@@ -19,6 +19,19 @@ use shell::dock;
 use std::sync::Mutex;
 use tauri::{Manager, RunEvent, WindowEvent};
 
+/// There is no panel yet to show this in, and closing without a word looks
+/// like See Bar doesn't start at all.
+fn cannot_start(why: &str) {
+    eprintln!("could not open the vault: {why}");
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW};
+        let at = db::data_dir().map(|d| d.join("vault.db").display().to_string()).unwrap_or_default();
+        let text = format!("See Bar couldn't open its vault, so it didn't start. Nothing was changed.\n\n{why}\n\n{at}");
+        MessageBoxW(None, &windows::core::HSTRING::from(text), windows::core::w!("See Bar"), MB_ICONERROR | MB_SETFOREGROUND);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // `--no-dock`: run as a floating window (development), so a crashing dev
@@ -32,9 +45,10 @@ pub fn run() {
         prev_hook(info);
     }));
 
-    let conn = db::data_dir()
-        .and_then(|dir| db::open(&dir.join("vault.db")))
-        .expect("could not open the See Bar vault");
+    let conn = match db::data_dir().and_then(|dir| db::open(&dir.join("vault.db"))) {
+        Ok(c) => c,
+        Err(e) => return cannot_start(&e.to_string()),
+    };
 
     // An isolated dev panel keeps its own WebView2 profile too, or the
     // installed app's browser process would host its page.
@@ -42,7 +56,15 @@ pub fn run() {
         // SAFETY: single-threaded here, before any other thread starts.
         unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir.join("EBWebView")) };
     }
-    let mut builder = tauri::Builder::default();
+    // Two workers are plenty here; the default is one per processor core.
+    // Slow work (Hello, dialogs, command-line tools) has its own threads.
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
+    if let Ok(rt) = &runtime {
+        tauri::async_runtime::set(rt.handle().clone());
+    }
+    // Raw mouse and keyboard input is never used here, and hearing about every
+    // mouse move costs more than the rest of the app together.
+    let mut builder = tauri::Builder::default().device_event_filter(tauri::DeviceEventFilter::Always);
     // Must be first: a second launch just brings the running panel back. An
     // isolated dev panel (debug + SEE_BAR_DATA_DIR) runs beside it instead.
     if db::dev_data_dir().is_none() {
@@ -103,6 +125,7 @@ pub fn run() {
             commands::dock_hover,
             commands::dock_preview_width,
             commands::hide_panel,
+            commands::panel_resting,
             commands::lock_status,
             commands::unlock_vault,
             commands::lock_vault,

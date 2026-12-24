@@ -2,6 +2,7 @@
 
 pub mod dock;
 pub mod tray;
+pub mod webview;
 
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
@@ -14,6 +15,7 @@ pub fn is_shown<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// Reserve the strip again, then show the panel.
 pub fn show<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window(MAIN) {
+        webview::set_visible(app, true);
         dock::set_visible(true);
         let _ = w.show();
         let _ = w.set_focus();
@@ -25,6 +27,7 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) {
 pub fn hide<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.hide();
+        webview::set_visible(app, false);
     }
     dock::set_visible(false);
     tray::sync(app);

@@ -35,7 +35,6 @@ pub enum FetchError {
     Unsupported,
 }
 
-#[cfg(test)]
 impl FetchError {
     pub fn is_rejected(&self) -> bool {
         matches!(self, FetchError::Rejected(_))

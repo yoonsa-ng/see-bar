@@ -6,7 +6,7 @@
 
 use crate::commands::AppState;
 use crate::db::{keys, snapshots};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::providers;
 use crate::settings;
 use serde::Serialize;
@@ -31,7 +31,10 @@ pub struct RefreshState {
 pub async fn run(app: &AppHandle, max_age_secs: Option<i64>, only: Option<Vec<i64>>) -> AppResult<usize> {
     let _guard = RUN.lock().await;
     let state = app.state::<AppState>();
-    let due = keys::due(&state.conn(), max_age_secs, only.as_deref())?;
+    let mut due = keys::due(&state.conn(), max_age_secs, only.as_deref())?;
+    // Hello-bound keys wait for the next unlock.
+    let unlocked = crate::session::is_unlocked();
+    due.retain(|t| unlocked || !t.bound);
     if due.is_empty() {
         return Ok(0);
     }
@@ -41,9 +44,14 @@ pub async fn run(app: &AppHandle, max_age_secs: Option<i64>, only: Option<Vec<i6
         let _ = app.emit("refresh-key", *id);
         let secret = match keys::decrypt(&state.conn(), t.secret_id) {
             Ok(s) => s,
-            // Hello-bound while locked: waits for the next unlock. Removed
-            // meanwhile, or undecryptable: leave the row alone.
-            Err(_) => continue,
+            // Locked or removed meanwhile: leave the row alone.
+            Err(AppError::Locked | AppError::NotFound) => continue,
+            // A key that can't be opened says so, instead of looking fresh.
+            Err(e) => {
+                let _ = keys::mark_checked(&state.conn(), *id, &providers::iso(chrono::Utc::now()), Some(&e.to_string()));
+                let _ = app.emit("usage-updated", *id);
+                continue;
+            }
         };
         let result = providers::fetch(&t.provider_id, &secret).await;
         drop(secret);
@@ -60,7 +68,7 @@ pub async fn run(app: &AppHandle, max_age_secs: Option<i64>, only: Option<Vec<i6
                 Err(e) => keys::mark_checked(&conn, *id, &at, Some(&e.to_string())),
             }?;
             let toast = crate::alerts::evaluate(&conn, *id)?;
-            crate::alerts::publish(app, &conn, toast);
+            crate::alerts::publish(app, toast);
             Ok(())
         })();
         let _ = app.emit("usage-updated", *id);
@@ -79,7 +87,10 @@ pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(1500)).await;
         tokio::join!(async { drop(run(&app, None, None).await) }, crate::plans::check_all(&app, None));
-        loop {
+        for minute in 0u64.. {
+            if minute % (24 * 60) == 0 {
+                let _ = snapshots::thin(&app.state::<AppState>().conn(), chrono::Utc::now());
+            }
             tokio::time::sleep(Duration::from_secs(60)).await;
             let minutes = settings::load(&app.state::<AppState>().conn()).refresh_minutes;
             if minutes > 0 {

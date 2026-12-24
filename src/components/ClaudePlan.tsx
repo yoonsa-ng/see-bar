@@ -2,15 +2,16 @@
 // Claude Code last reported them through See Bar's plugin.
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
+import { useClock } from "../lib/clock";
 import { ago } from "../lib/format";
 import { errorText, ipc, type ClaudePlanState, type PlanReading, type PlanWindow } from "../lib/ipc";
 import { ProviderMark } from "./ProviderMark";
 
-const LINK_CHANGED = "claude-plan-link";
+export const LINK_CHANGED = "claude-plan-link";
 
 function useClaudePlan() {
   const [plan, setPlan] = useState<ClaudePlanState | null>(null);
-  const [, tick] = useState(0);
+  useClock();
   useEffect(() => {
     const load = () => ipc.claudePlan().then(setPlan).catch(() => {});
     load();
@@ -18,12 +19,10 @@ function useClaudePlan() {
     const unSeen = listen<string>("claude-plan-seen", (e) => setPlan((p) => (p ? { ...p, seenAt: e.payload } : p)));
     // Connect/Disconnect: every card reloads.
     window.addEventListener(LINK_CHANGED, load);
-    const t = window.setInterval(() => tick((n) => n + 1), 30_000);
     return () => {
       un.then((f) => f());
       unSeen.then((f) => f());
       window.removeEventListener(LINK_CHANGED, load);
-      window.clearInterval(t);
     };
   }, []);
   return [plan, setPlan] as const;
@@ -38,7 +37,19 @@ function when(iso: string): string {
   return d.toLocaleDateString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 }
 
+/** Redraws once when `iso` arrives: the panel's clock may be stopped then. */
+function useRedrawAt(iso: string | null) {
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const ms = iso === null ? NaN : new Date(iso).getTime() - Date.now();
+    if (!(ms > 0 && ms < 2 ** 31 - 1000)) return;
+    const t = window.setTimeout(() => redraw((n) => n + 1), ms + 500);
+    return () => window.clearTimeout(t);
+  }, [iso]);
+}
+
 export function Window({ label, w }: { label: string; w: PlanWindow | null }) {
+  useRedrawAt(w?.resetsAt ?? null);
   if (!w) {
     return (
       <div className="plan-win">

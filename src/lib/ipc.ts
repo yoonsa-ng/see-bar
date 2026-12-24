@@ -161,6 +161,7 @@ export const ipc = {
   dockHover: (on: boolean) => invoke<DockState | null>("dock_hover", { on }),
   dockPreviewWidth: (width: number) => invoke<void>("dock_preview_width", { width }),
   hidePanel: () => invoke<void>("hide_panel"),
+  panelResting: (resting: boolean) => invoke<void>("panel_resting", { resting }),
   lockStatus: () => invoke<LockStatus>("lock_status"),
   /** Prompts Windows Hello if locked. */
   unlockVault: () => invoke<LockStatus>("unlock_vault"),
@@ -199,7 +200,7 @@ export const ipc = {
   exportVault: (passphrase: string) => invoke<{ path: string; keys: number } | null>("export_vault", { passphrase }),
   /** Hello, then an open dialog. null = cancelled. */
   importVault: (passphrase: string) =>
-    invoke<{ added: number; skipped: number; unbound: number; exportedAt: string | null } | null>("import_vault", { passphrase }),
+    invoke<{ added: number; skipped: number; unbound: number; unsupported: number; exportedAt: string | null } | null>("import_vault", { passphrase }),
 };
 
 /** Commands reject with the Rust error's message string. */

@@ -12,7 +12,7 @@ use crate::error::{AppError, AppResult};
 use crate::vault::bound::{self, Master};
 use crate::vault::ngc;
 use serde::Serialize;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
@@ -20,6 +20,9 @@ use tauri::{AppHandle, Emitter};
 struct Session {
     until: Option<Instant>,
     master: Option<Master>,
+    /// The stored master key didn't open under the Hello key, so this session
+    /// came from the plain check: bound keys stay shut, the rest work.
+    without_master: bool,
 }
 
 impl Session {
@@ -32,6 +35,7 @@ impl Session {
     /// Returns whether it was unlocked. Wipes the master key.
     fn lock(&mut self) -> bool {
         self.master = None; // Zeroizing wipes it on drop
+        self.without_master = false;
         self.until.take().is_some()
     }
 }
@@ -43,7 +47,9 @@ pub struct LockStatus {
     pub remaining_secs: u64,
 }
 
-static SESSION: Mutex<Session> = Mutex::new(Session { until: None, master: None });
+static SESSION: Mutex<Session> = Mutex::new(Session { until: None, master: None, without_master: false });
+/// Rung on every unlock, so the expiry thread learns the new end time.
+static UNLOCKED: Condvar = Condvar::new();
 static APP: OnceLock<AppHandle> = OnceLock::new();
 /// One Hello prompt at a time; concurrent requests wait for its outcome.
 static PROMPT: LazyLock<tauri::async_runtime::Mutex<()>> = LazyLock::new(|| tauri::async_runtime::Mutex::new(()));
@@ -82,8 +88,10 @@ fn unlock(minutes: u32, master: Option<Master>) {
         s.unlock(Instant::now(), minutes);
         if master.is_some() {
             s.master = master;
+            s.without_master = false;
         }
     }
+    UNLOCKED.notify_all();
     notify();
 }
 
@@ -91,6 +99,15 @@ fn unlock(minutes: u32, master: Option<Master>) {
 pub fn master() -> Option<Master> {
     let s = session();
     s.remaining(Instant::now()).and(s.master.clone())
+}
+
+fn without_master() -> bool {
+    session().without_master
+}
+
+/// Held while a Hello prompt is up.
+pub async fn prompting() -> tokio::sync::MutexGuard<'static, ()> {
+    PROMPT.lock().await
 }
 
 /// Opens a session holding a just-created master key (first-time binding,
@@ -101,19 +118,31 @@ pub fn unlock_with_master(minutes: u32, master: Master) {
 
 const PROMPT_TEXT: &str = "See Bar: verify it's you to use your API keys";
 
-/// Starts the expiry ticker. Call once at startup.
+/// Starts the expiry thread. It sleeps while the vault is locked, and until
+/// the session's end while it is open. Call once at startup.
 pub fn start(app: AppHandle) {
     let _ = APP.set(app);
-    std::thread::spawn(|| loop {
-        std::thread::sleep(Duration::from_millis(500));
-        let expired = {
-            let mut s = session();
-            s.until.is_some() && s.remaining(Instant::now()).is_none() && s.lock()
-        };
-        if expired {
+    std::thread::spawn(|| {
+        loop {
+            wait_for_expiry();
             notify();
         }
     });
+}
+
+/// Returns once a session has run out (and is locked).
+fn wait_for_expiry() {
+    let mut s = session();
+    loop {
+        s = match (s.until, s.remaining(Instant::now())) {
+            (None, _) => UNLOCKED.wait(s).unwrap_or_else(|e| e.into_inner()),
+            (Some(_), Some(left)) => UNLOCKED.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0,
+            (Some(_), None) => {
+                s.lock();
+                return;
+            }
+        };
+    }
 }
 
 /// Prompts for Windows Hello unless a session is already open. `wrapped` is
@@ -123,7 +152,7 @@ pub async fn ensure_unlocked(hwnd: isize, minutes: u32, wrapped: Option<Vec<u8>>
     // A lost Hello key (PIN reset, TPM cleared) falls back to the consent gate,
     // so unbound keys stay usable; bound ones then report why they can't open.
     let wrapped = wrapped.filter(|_| ngc::state().is_ok());
-    let satisfied = || is_unlocked() && (wrapped.is_none() || master().is_some());
+    let satisfied = || is_unlocked() && (wrapped.is_none() || master().is_some() || without_master());
     if satisfied() {
         return Ok(false);
     }
@@ -134,10 +163,24 @@ pub async fn ensure_unlocked(hwnd: isize, minutes: u32, wrapped: Option<Vec<u8>>
     let joined = |e: tauri::Error| AppError::Invalid(format!("Hello prompt failed: {e}"));
     match wrapped {
         Some(w) => {
-            let bytes = tauri::async_runtime::spawn_blocking(move || ngc::decrypt(hwnd, PROMPT_TEXT, &w))
+            let opened = tauri::async_runtime::spawn_blocking(move || ngc::decrypt(hwnd, PROMPT_TEXT, &w))
                 .await
-                .map_err(joined)??;
-            unlock(minutes, Some(bound::master_from(&bytes)?));
+                .map_err(joined)?
+                .and_then(|bytes| bound::master_from(&bytes));
+            match opened {
+                Ok(m) => unlock(minutes, Some(m)),
+                // The Hello key can't open the stored master key (setup was
+                // cut short after a PIN reset). Without the plain check here,
+                // even unprotected keys would be locked away for good.
+                Err(AppError::Vault(_)) => {
+                    tauri::async_runtime::spawn_blocking(move || crate::hello::verify(hwnd, PROMPT_TEXT))
+                        .await
+                        .map_err(joined)??;
+                    session().without_master = true;
+                    unlock(minutes, None);
+                }
+                Err(e) => return Err(e),
+            }
         }
         None => {
             tauri::async_runtime::spawn_blocking(move || crate::hello::verify(hwnd, PROMPT_TEXT))

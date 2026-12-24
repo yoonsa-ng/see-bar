@@ -53,6 +53,16 @@ pub fn open(path: &Path) -> AppResult<Connection> {
     Ok(conn)
 }
 
+/// Runs `f` as one step: everything it wrote is kept, or none of it. Nests.
+pub fn atomic<T>(conn: &Connection, f: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+    conn.execute_batch("SAVEPOINT step")?;
+    let done = f().and_then(|v| conn.execute_batch("RELEASE step").map(|_| v).map_err(Into::into));
+    if done.is_err() {
+        let _ = conn.execute_batch("ROLLBACK TO step; RELEASE step");
+    }
+    done
+}
+
 fn migrate(conn: &Connection) -> AppResult<()> {
     let current: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
@@ -77,5 +87,26 @@ mod tests {
         let conn = open(&path).unwrap(); // second open must not re-run 001
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM providers", [], |r| r.get(0)).unwrap();
         assert_eq!(n, catalog::CATALOG.len() as i64);
+    }
+
+    #[test]
+    fn atomic_keeps_all_or_nothing_and_nests() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("vault.db")).unwrap();
+        let put = |k: &str| conn.execute("INSERT INTO settings (key, value) VALUES (?1, 'x')", [k]).map(|_| ()).map_err(Into::into);
+        let n = || conn.query_row("SELECT COUNT(*) FROM settings", [], |r| r.get::<_, i64>(0)).unwrap();
+        let failed: AppResult<()> = atomic(&conn, || {
+            put("a")?;
+            atomic(&conn, || put("b"))?;
+            Err(crate::error::AppError::NotFound)
+        });
+        assert!(failed.is_err() && n() == 0 && conn.is_autocommit());
+        atomic(&conn, || {
+            put("a")?;
+            let _: AppResult<()> = atomic(&conn, || put("a")); // fails alone
+            put("b")
+        })
+        .unwrap();
+        assert!(n() == 2 && conn.is_autocommit());
     }
 }

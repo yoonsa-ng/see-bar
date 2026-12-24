@@ -1,3 +1,4 @@
+import { isResting } from "./clock";
 export const mask = (last4: string) => `•••• ${last4}`;
 
 /** "Added Dec 19" style date from an ISO timestamp. */
@@ -50,22 +51,47 @@ export function money(v: number | null | undefined, currency = "USD"): string {
     }).format(v);
     return `${n} credits`;
   }
-  const fmt = (n: number) =>
-    new Intl.NumberFormat(undefined, {
-      style: "currency",
-      currency,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2,
-    }).format(n);
+  const fmt = (n: number) => {
+    // Both limits together: a minimum above the maximum throws.
+    const digits = Math.abs(n) >= 1000 ? 0 : 2;
+    const places = { minimumFractionDigits: digits, maximumFractionDigits: digits };
+    try {
+      return new Intl.NumberFormat(undefined, { style: "currency", currency, ...places }).format(n);
+    } catch {
+      // Not an ISO currency code, e.g. "USDT".
+      return `${new Intl.NumberFormat(undefined, places).format(n)} ${currency}`.trim();
+    }
+  };
   if (v > 0 && v < 0.005) return `<${fmt(0.01)}`;
   return fmt(v);
 }
 
-/** "just now", "4m ago", "3h ago", "2d ago". */
+/** An amount someone typed: "$1,234.50", "1.234,50" and "12,50" all work.
+ *  null when empty, "bad" when it isn't an amount of zero or more. */
+export function parseAmount(s: string): number | null | "bad" {
+  let t = s.replace(/[\s\u00a0$€£¥₩]/g, "");
+  if (t === "") return null;
+  if (/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(t)) t = t.replace(/,/g, "");
+  else if (/^\d{1,3}(\.\d{3})+,\d*$/.test(t) || /^\d{1,3}(\.\d{3}){2,}$/.test(t)) t = t.replace(/\./g, "").replace(",", ".");
+  else if (/^\d*,\d+$/.test(t)) t = t.replace(",", ".");
+  return /^(\d+\.?\d*|\.\d+)$/.test(t) ? Number(t) : "bad";
+}
+
+/** "at 4:52 PM", or "Tue at 4:52 PM" / "Dec 9 at 4:52 PM" on another day. */
+function at(d: Date, now: number): string {
+  const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (d.toDateString() === new Date(now).toDateString()) return `at ${time}`;
+  const recent = now - d.getTime() < 6 * 86400_000;
+  return `${d.toLocaleDateString(undefined, recent ? { weekday: "short" } : { month: "short", day: "numeric" })} at ${time}`;
+}
+
+/** "just now", "4m ago", "3h ago", "2d ago"; the time of day while the panel
+ *  rests and nothing would keep "4m ago" true. */
 export function ago(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return "never";
   const t = new Date(iso).getTime();
   if (Number.isNaN(t)) return "";
+  if (isResting()) return at(new Date(t), now);
   const s = Math.max(0, Math.round((now - t) / 1000));
   if (s < 60) return "just now";
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;

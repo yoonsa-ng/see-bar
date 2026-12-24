@@ -1,5 +1,6 @@
-import { PlanRows, usePlanRow } from "./components/PlanRows";
+import { PlanRows, reloadPlanRows, usePlanRow } from "./components/PlanRows";
 import { ClaudePlanCard } from "./components/ClaudePlan";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -11,7 +12,9 @@ import { AddSlideOver } from "./components/AddSlideOver";
 import { KeyList } from "./components/KeyList";
 import { SettingsSlideOver } from "./components/SettingsSlideOver";
 import { GearIcon, HideIcon, LockIcon, PinIcon, RefreshIcon } from "./components/Icons";
-import { mmss, useLock } from "./lib/lock";
+import { useClock } from "./lib/clock";
+import { mmss, useLock, useSecondsLeft } from "./lib/lock";
+import { useRest } from "./lib/rest";
 import "./App.css";
 
 /** Delay before an auto-collapsed panel folds back after the pointer leaves. */
@@ -28,19 +31,19 @@ export default function App() {
   const lock = useLock();
   const [refreshing, setRefreshing] = useState(false);
   const [activeRow, setActiveRow] = useState<number | null>(null);
-  const [, setClock] = useState(0);
+  useClock(); // keeps "4m ago" honest
   const [lockBusy, setLockBusy] = useState(false);
   // One key on the clipboard at a time: a new copy replaces the old countdown.
   const [copied, setCopied] = useState<{ id: number; until: number | null } | null>(null);
-  const [tick, setTick] = useState(0);
+  // Not while a key could be on screen: a form, an open row, an open vault.
+  // The folded tab shows none of those.
+  const folded = panel?.dock?.collapsed ?? false;
+  useRest(!lock.unlocked && (folded || (sheet === null && expanded === null)), folded);
 
   useEffect(() => {
     if (!copied || copied.until === null) return;
-    const t = window.setInterval(() => {
-      if (Date.now() >= copied.until!) setCopied(null);
-      else setTick((n) => n + 1);
-    }, 250);
-    return () => window.clearInterval(t);
+    const t = window.setTimeout(() => setCopied(null), copied.until - Date.now());
+    return () => window.clearTimeout(t);
   }, [copied]);
 
   async function copyKey(id: number) {
@@ -51,9 +54,7 @@ export default function App() {
 
   function copyStateFor(id: number): CopyState {
     if (copied?.id !== id) return null;
-    void tick;
-    if (copied.until === null) return { clearsIn: "never" };
-    return { clearsIn: Math.max(0, Math.ceil((copied.until - Date.now()) / 1000)) };
+    return { until: copied.until };
   }
 
   async function toggleLock() {
@@ -87,17 +88,19 @@ export default function App() {
         if (!e.payload.running) setActiveRow(null);
       }),
     ];
-    // Coming back to the panel: refresh rows older than 15 min.
+    // Coming back to the panel: catch up on what changed while it slept, and
+    // refresh rows older than 15 min.
     const onVisible = () => {
-      if (document.visibilityState === "visible") ipc.refreshStale().catch(() => {});
+      if (document.visibilityState !== "visible") return;
+      reload();
+      reloadPlanRows();
+      ipc.refreshStatus().then((s) => setRefreshing(s.running)).catch(() => {});
+      ipc.refreshStale().catch(() => {});
     };
     document.addEventListener("visibilitychange", onVisible);
-    // Keep "4m ago" honest.
-    const t = window.setInterval(() => setClock((n) => n + 1), 30_000);
     return () => {
       uns.forEach((u) => u.then((f) => f()));
       document.removeEventListener("visibilitychange", onVisible);
-      window.clearInterval(t);
     };
   }, []);
 
@@ -191,7 +194,7 @@ export default function App() {
           title={lock.unlocked ? "Lock now" : "Unlock with Windows Hello"}
         >
           <LockIcon open={lock.unlocked} />
-          {lockBusy && !lock.unlocked ? "Verifying…" : lock.unlocked ? mmss(lock.remaining) : "Locked"}
+          {lockBusy && !lock.unlocked ? "Verifying…" : lock.unlocked ? <TimeLeft until={lock.deadline} /> : "Locked"}
         </button>
         <span className="head-tools">
           <button
@@ -225,8 +228,10 @@ export default function App() {
       <main className="list-wrap">
         {error && <p className="error pad" role="alert">{error}</p>}
 
-        <ClaudePlanCard />
-        <PlanRows />
+        <ErrorBoundary fallback={() => <p className="error pad" role="alert">The plan rows couldn't be drawn.</p>}>
+          <ClaudePlanCard />
+          <PlanRows />
+        </ErrorBoundary>
 
         {keys && keys.length === 0 && (
           <div className="empty">
@@ -244,6 +249,14 @@ export default function App() {
               ipc.reorderKeys(ids).catch((e) => setError(errorText(e)));
             }}
             render={(k, handle) => (
+              <ErrorBoundary fallback={(retry) => (
+                <div className="row">
+                  <p className="error row-error" role="alert">
+                    {k.providerName} — {k.label}: this row couldn't be drawn. The key is safe in the vault.{" "}
+                    <button className="link small-link" onClick={retry}>Try again</button>
+                  </p>
+                </div>
+              )}>
               <KeyRow
                 row={k}
                 dragHandle={handle}
@@ -261,6 +274,7 @@ export default function App() {
                   setExpanded(null);
                 }}
               />
+              </ErrorBoundary>
             )}
           />
         )}
@@ -301,6 +315,10 @@ export default function App() {
       )}
     </div>
   );
+}
+
+function TimeLeft({ until }: { until: number | null }) {
+  return <>{mmss(useSecondsLeft(until))}</>;
 }
 
 /** Drag the panel's right edge: the window follows live; the reserved strip
