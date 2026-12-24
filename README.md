@@ -10,7 +10,7 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
 
 <p align="center"><a href="../../releases/latest"><b>Download</b></a></p>
 
-<p align="center"><img src="docs/panel.png" alt="The See Bar panel: Antigravity limits at the top, then a list of API keys with what is left and what was used in 7 days" width="360"></p>
+<p align="center"><img src="docs/panel.png" alt="The See Bar panel: Claude and Antigravity limits at the top, then API Relay, then a list of API keys with what is left and what was used in 7 days" width="360"></p>
 <p align="center"><sub>Example data. Every key shown is fake.</sub></p>
 
 ## What it does
@@ -59,21 +59,37 @@ Open a key to find a link to its billing page, for when you need to top up. It o
 
 ## API Relay: one address for your apps
 
-Click **+ API Relay** above your keys (it is also in Settings). Put your keys and models in order, turn it on, and point
-any app that takes an OpenAI-compatible address at See Bar: **URL** and **Key** on that row copy what the app needs.
-Requests go to your first model; when its credits run out, See Bar moves to the next and tells you.
+Set your AI apps up once, with one address and one key. API Relay sends each request to your first model. When that
+one's credits run out, See Bar moves to the next and tells you.
 
+<p align="center"><img src="docs/api-relay.png" alt="The API Relay page: a switch to turn it on, an ordered list of three models, a table of replies and spend per model over 7 days, and the address and key to copy" width="360"></p>
+
+1. Click **+ API Relay** above your keys (it is also in Settings).
+2. Add the models to use, in order, and turn it on.
+3. In any app that takes an OpenAI-compatible address, fill in:
+
+| In the app | What to put |
+| --- | --- |
+| Base URL | Click **URL** on the API Relay row to copy it. On this PC it is `http://127.0.0.1:7325/v1` |
+| API key | Click **Key** on the same row |
+| Model | `see-bar` |
+
+**Use it from your other PCs.** Turn on **Let other PCs on my network use it**. **URL** then copies your home network
+address, and a **Tailnet** button copies your Tailscale one if you have it. Home network traffic isn't encrypted;
+Tailscale's is. This PC has to be on, with See Bar running. While the switch is off, only programs on this PC can connect.
+
+**See what it costs.** The row shows what went through API Relay in the last 7 days, and its page splits that by model.
+Some providers, such as AI/ML API and OpenRouter, say what each reply cost. For the others See Bar estimates it (≈) from
+token counts and list prices.
+
+**Good to know**
+
+- Prompts and answers pass through and are never stored. Only reply counts and costs are kept, for 31 days.
+- Anyone who has the key can spend your credits. You can replace it on the API Relay page.
 - It does chat completions, streaming included. It can't move an answer that has already started.
-- It has its own password. Any program with that password can spend your credits.
-- It listens on this PC only (`127.0.0.1`), unless you turn on **Let other PCs on my network use it**. Then PCs on your
-  home network or Tailscale can use it too, with the same password. Home network traffic isn't encrypted; Tailscale's is.
-- Prompts and answers pass through and are never stored.
-- The row shows what went through it in the last 7 days. Some providers, such as AI/ML API
-  and OpenRouter, say what each reply cost; for the others See Bar estimates it (≈) from token counts and list prices.
-  Only counts and costs are kept, for 31 days.
+- The next model may answer differently, or not support a tool or setting your app uses.
 - Subscriptions and plan keys (Claude, Codex, OpenCode Go, MiniMax plans) don't work here. A key that needs Windows Hello
   is skipped while See Bar is locked.
-- The next model may answer differently, or not support a tool or setting your app uses.
 
 ## Your keys stay on your PC
 
