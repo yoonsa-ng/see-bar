@@ -17,6 +17,7 @@ import { useClock } from "./lib/clock";
 import { mmss, useLock, useSecondsLeft } from "./lib/lock";
 import { useRest } from "./lib/rest";
 import "./App.css";
+import { UNLOCK, isMac } from "./lib/platform";
 
 /** Stands in for a key's id: API Relay's password is copied the same way. */
 const LOCAL_API = 0;
@@ -155,12 +156,20 @@ export default function App() {
     };
     document.documentElement.addEventListener("mouseenter", enter);
     document.documentElement.addEventListener("mouseleave", leave);
+    // A Mac tells the page about the pointer only while the panel has the
+    // keyboard, so there Rust says it.
+    const told = listen<boolean>("pointer-inside", (e) => {
+      if (!e.payload) return leave();
+      enter();
+      if (dock.collapsed) setHover(true);
+    });
     return () => {
+      told.then((stop) => stop());
       document.documentElement.removeEventListener("mouseenter", enter);
       document.documentElement.removeEventListener("mouseleave", leave);
       window.clearTimeout(leaveTimer.current);
     };
-  }, [dock?.autoCollapse, scheduleCollapse]);
+  }, [dock?.autoCollapse, dock?.collapsed, scheduleCollapse, setHover]);
 
   async function togglePin() {
     if (!panel) return;
@@ -194,7 +203,7 @@ export default function App() {
           className={`lock-pill${lock.unlocked ? " open" : ""}`}
           onClick={toggleLock}
           disabled={lockBusy}
-          title={lock.unlocked ? "Lock now" : "Unlock with Windows Hello"}
+          title={lock.unlocked ? "Lock now" : `Unlock with ${UNLOCK}`}
         >
           <LockIcon open={lock.unlocked} />
           {lockBusy && !lock.unlocked ? "Verifying…" : lock.unlocked ? <TimeLeft until={lock.deadline} /> : "Locked"}
@@ -213,7 +222,7 @@ export default function App() {
             <button
               className="icon-btn"
               onClick={togglePin}
-              title={panel.settings.autoCollapse ? "Pin open (keep the full strip)" : "Auto-collapse to a tab"}
+              title={panel.settings.autoCollapse ? isMac ? "Pin open" : "Pin open (keep the full strip)" : "Auto-collapse to a tab"}
               aria-pressed={!panel.settings.autoCollapse}
             >
               <PinIcon pinned={!panel.settings.autoCollapse} />
@@ -222,7 +231,7 @@ export default function App() {
           <button className="icon-btn" onClick={() => setSheet("settings")} title="Settings">
             <GearIcon />
           </button>
-          <button className="icon-btn" onClick={() => ipc.hidePanel()} title="Hide to tray (gives the strip back)">
+          <button className="icon-btn" onClick={() => ipc.hidePanel()} title={isMac ? "Hide (the menu bar icon brings it back)" : "Hide to tray (gives the strip back)"}>
             <HideIcon />
           </button>
         </span>

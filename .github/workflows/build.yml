@@ -1,0 +1,115 @@
+# Tests and builds See Bar on all three systems. Nothing is published from here:
+# the installers are kept as this run's artifacts, and a release picks them up.
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST: "1.100.1"
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Mac
+            os: macos-15
+            args: --target universal-apple-darwin
+            files: |
+              src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          # The oldest one still offered: what is built here runs on it and everything newer.
+          - name: Linux
+            os: ubuntu-22.04
+            args: ""
+            files: |
+              src-tauri/target/release/bundle/deb/*.deb
+              src-tauri/target/release/bundle/rpm/*.rpm
+              src-tauri/target/release/bundle/appimage/*.AppImage
+          - name: Windows
+            os: windows-2022
+            args: ""
+            files: |
+              src-tauri/target/release/bundle/nsis/*.exe
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Rust
+        run: |
+          # The same toolchain the releases have always used on Windows.
+          if [ "$RUNNER_OS" = Windows ]; then full="$RUST-x86_64-pc-windows-gnu"; else full="$RUST"; fi
+          rustup toolchain install "$full" --profile minimal --no-self-update
+          rustup default "$full"
+          if [ "$RUNNER_OS" = macOS ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $(grep -v '^#' scripts/ci/apt-packages.txt)
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ matrix.name }}-${{ env.RUST }}-${{ hashFiles('src-tauri/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: ${{ matrix.name }}-${{ env.RUST }}-${{ hashFiles('src-tauri/Cargo.lock') }}-
+
+      - run: npm ci
+      - run: npm run build
+
+      - name: Tests
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Installers
+        run: npx tauri build ${{ matrix.args }} -- --locked
+
+      # Kept even when the look at the running app fails.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: See Bar for ${{ matrix.name }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+
+      - name: Run it (Mac)
+        if: runner.os == 'macOS'
+        run: scripts/ci/smoke-mac.sh
+
+      - name: Run it (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/ci/smoke-linux.sh
+
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os != 'Windows'
+        with:
+          name: Screenshots (${{ matrix.name }})
+          path: smoke/
+          if-no-files-found: warn

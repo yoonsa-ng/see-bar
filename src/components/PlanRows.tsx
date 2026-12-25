@@ -7,6 +7,7 @@ import { errorText, ipc, type Limit, type LimitGroup, type PlanRowState, type Pl
 import { useClock } from "../lib/clock";
 import { LINK_CHANGED, Window } from "./ClaudePlan";
 import { ProviderMark } from "./ProviderMark";
+import { PC, isMac, isWindows } from "../lib/platform";
 
 interface About {
   id: PlanTool;
@@ -32,8 +33,8 @@ export const PLAN_TOOLS: About[] = [
     search: "antigravity plan google ai pro ultra gemini subscription",
     addHint: "Your Google AI plan's limits — no key needed",
     addText:
-      "Adds an Antigravity row above your keys with your session (5-hour) and weekly limits, for Gemini and for Claude and GPT models. See Bar asks the Antigravity CLI (agy) on this PC, which uses no quota. It never sees your Google sign-in.",
-    missing: "The Antigravity CLI isn't on this PC. Install it from antigravity.google, run agy once to sign in, then come back.",
+      `Adds an Antigravity row above your keys with your session (5-hour) and weekly limits, for Gemini and for Claude and GPT models. See Bar asks the Antigravity CLI (agy) on this ${PC}, which uses no quota. It never sees your Google sign-in.`,
+    missing: `The Antigravity CLI isn't on this ${PC}. Install it from antigravity.google, run agy once to sign in, then come back.`,
     details: "See Bar asks the Antigravity CLI for your limits. That uses no quota, and covers what you do in the Antigravity app too.",
   },
   {
@@ -44,8 +45,8 @@ export const PLAN_TOOLS: About[] = [
     search: "codex chatgpt plan plus pro openai subscription",
     addHint: "Your ChatGPT plan's Codex limits — no key needed",
     addText:
-      "Adds a Codex row above your keys with the limits your ChatGPT plan has, such as 5-hour and weekly. See Bar asks Codex on this PC, which uses no quota. It never sees your ChatGPT sign-in.",
-    missing: "Codex isn't on this PC. Install the Codex app or CLI from OpenAI, sign in with ChatGPT, then come back.",
+      `Adds a Codex row above your keys with the limits your ChatGPT plan has, such as 5-hour and weekly. See Bar asks Codex on this ${PC}, which uses no quota. It never sees your ChatGPT sign-in.`,
+    missing: `Codex isn't on this ${PC}. Install the Codex app or CLI from OpenAI, sign in with ChatGPT, then come back.`,
     details: "See Bar asks Codex for your limits. That uses no quota, and covers Codex everywhere you use this ChatGPT account.",
   },
   {
@@ -56,8 +57,8 @@ export const PLAN_TOOLS: About[] = [
     search: "github copilot plan pro premium requests microsoft subscription",
     addHint: "Your monthly Copilot allowance — no key needed",
     addText:
-      "Adds a Copilot row above your keys with how much of this month's allowance is used. See Bar asks the Copilot CLI on this PC, which uses none of it. It never sees your GitHub sign-in.",
-    missing: "The Copilot CLI isn't on this PC. Install it (winget install GitHub.Copilot), run copilot login, then come back.",
+      `Adds a Copilot row above your keys with how much of this month's allowance is used. See Bar asks the Copilot CLI on this ${PC}, which uses none of it. It never sees your GitHub sign-in.`,
+    missing: `The Copilot CLI isn't on this ${PC}. Install it (${isWindows ? "winget install GitHub.Copilot" : isMac ? "brew install copilot-cli" : "npm install -g @github/copilot"}), run copilot login, then come back.`,
     details: "See Bar asks the Copilot CLI for your allowance. That uses none of it, and covers Copilot in your editor too.",
   },
   {
@@ -68,10 +69,10 @@ export const PLAN_TOOLS: About[] = [
     search: "opencode spend cost meta muse",
     addHint: "What you spend through OpenCode — no key needed",
     addText:
-      "Adds an OpenCode row above your keys with your estimated spend over 7 and 30 days. The keys you use in OpenCode show their share too, which helps for services with no billing API, such as Meta. It only counts OpenCode on this PC.",
-    missing: "OpenCode isn't on this PC. Install it from opencode.ai, then come back.",
+      `Adds an OpenCode row above your keys with your estimated spend over 7 and 30 days. The keys you use in OpenCode show their share too, which helps for services with no billing API, such as Meta. It only counts OpenCode on this ${PC}.`,
+    missing: `OpenCode isn't on this ${PC}. Install it from opencode.ai, then come back.`,
     details:
-      "OpenCode's own estimate from the tokens it used on this PC. Your real bill can differ, and use outside OpenCode isn't counted.",
+      `OpenCode's own estimate from the tokens it used on this ${PC}. Your real bill can differ, and use outside OpenCode isn't counted.`,
   },
 ];
 
@@ -236,7 +237,7 @@ function PlanCard({ about }: { about: About }) {
           </span>
         </span>
         {first && <Limits limits={first.limits} />}
-        {st.spend && <SpendFigures {...totals(st.spend)} title="OpenCode's own estimate, on this PC" />}
+        {st.spend && <SpendFigures {...totals(st.spend)} title={`OpenCode's own estimate, on this ${PC}`} />}
       </button>
       {used.map((g) => (
         <div key={g.name} className="plan-extra">

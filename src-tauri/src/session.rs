@@ -160,7 +160,7 @@ pub async fn ensure_unlocked(hwnd: isize, minutes: u32, wrapped: Option<Vec<u8>>
     if satisfied() {
         return Ok(false); // someone else's prompt just succeeded
     }
-    let joined = |e: tauri::Error| AppError::Invalid(format!("Hello prompt failed: {e}"));
+    let joined = |e: tauri::Error| AppError::Invalid(format!("The unlock prompt failed: {e}"));
     match wrapped {
         Some(w) => {
             let opened = tauri::async_runtime::spawn_blocking(move || ngc::decrypt(hwnd, PROMPT_TEXT, &w))

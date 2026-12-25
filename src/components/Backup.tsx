@@ -3,6 +3,7 @@
 // never reach this page.
 import { useState } from "react";
 import { errorText, ipc } from "../lib/ipc";
+import { UNLOCK, isWindows } from "../lib/platform";
 
 const MIN = 12;
 
@@ -44,7 +45,7 @@ export function Backup({ onImported }: { onImported: () => void }) {
           if (r.skipped) parts.push(`skipped ${r.skipped} already here`);
           if (r.unsupported) parts.push(`left out ${r.unsupported} from services this version of See Bar doesn't know`);
           let msg = parts.join(", ") + ".";
-          if (r.unbound) msg += ` ${r.unbound} key${r.unbound === 1 ? " was" : "s were"} saved without Windows Hello protection; turn it on in the key's details.`;
+          if (r.unbound && isWindows) msg += ` ${r.unbound} key${r.unbound === 1 ? " was" : "s were"} saved without Windows Hello protection; turn it on in the key's details.`;
           setDone(msg);
           setMode(null);
           onImported();
@@ -64,7 +65,7 @@ export function Backup({ onImported }: { onImported: () => void }) {
       <h3 className="section">Backup</h3>
       <p className="hint">
         An export holds every key, encrypted with a passphrase you choose, so you can move the vault to another PC. Both
-        directions ask for Windows Hello.
+        directions ask for {UNLOCK}.
       </p>
       {mode === null ? (
         <div className="actions">

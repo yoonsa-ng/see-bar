@@ -10,8 +10,14 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(windows)]
 pub fn find() -> Option<PathBuf> {
     cli::find("copilot", &[cli::env_dir("LOCALAPPDATA", r"Microsoft\WinGet\Links"), cli::env_dir("APPDATA", "npm")])
+}
+
+#[cfg(not(windows))]
+pub fn find() -> Option<PathBuf> {
+    cli::find("copilot", &[])
 }
 
 pub fn ask(exe: &Path, timeout: Duration) -> Result<Reading, String> {

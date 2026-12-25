@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { errorText, ipc, WIDTH_MAX, WIDTH_MIN, type PanelState, type Settings } from "../lib/ipc";
 import { Backup } from "./Backup";
 import { LocalApi } from "./LocalApi";
+import { UNLOCK, isMac, isWindows } from "../lib/platform";
 
 interface Props {
   panel: PanelState;
@@ -73,13 +74,13 @@ export function SettingsSlideOver({ panel, onClose, onSaved, onImported }: Props
         />
         <Toggle
           label="Auto-collapse"
-          hint="Shrink to a 28 px tab; hover it to open. Gives most of the strip back."
+          hint={`Shrink to a 28 px tab; hover it to open. ${isMac ? "Keeps it off your other windows." : "Gives most of the strip back."}`}
           checked={s.autoCollapse}
           onChange={(v) => save({ ...s, autoCollapse: v })}
         />
         <Toggle
           label="Launch at login"
-          hint="Start See Bar when you sign in to Windows."
+          hint={`Start See Bar when you sign in${isWindows ? " to Windows" : ""}.`}
           checked={s.launchAtLogin}
           onChange={(v) => save({ ...s, launchAtLogin: v })}
         />
@@ -113,7 +114,7 @@ export function SettingsSlideOver({ panel, onClose, onSaved, onImported }: Props
         <label className="toggle">
           <span>
             <span className="toggle-label">Stay unlocked for</span>
-            <span className="hint">After a Windows Hello check, before asking again.</span>
+            <span className="hint">After {isWindows ? "a Windows Hello check" : `it asks for ${UNLOCK}`}, before asking again.</span>
           </span>
           <select value={s.unlockMinutes} onChange={(e) => save({ ...s, unlockMinutes: Number(e.target.value) })}>
             {[1, 2, 3, 5, 10, 15].map((m) => (

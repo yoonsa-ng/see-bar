@@ -97,6 +97,7 @@ pub fn parse_input(input: &str, now: DateTime<Utc>) -> (String, Option<PlanReadi
     (line, reading)
 }
 
+#[cfg(windows)]
 fn pipe_name() -> String {
     let user: String = std::env::var("USERNAME")
         .unwrap_or_default()
@@ -126,6 +127,23 @@ pub fn statusline_main() {
     let _ = out.flush();
 }
 
+/// Where the panel listens. The folder is the user's alone.
+#[cfg(unix)]
+fn socket_path() -> AppResult<PathBuf> {
+    Ok(crate::db::data_dir()?.join("claude-plan.sock"))
+}
+
+#[cfg(unix)]
+fn send(r: &PlanReading) {
+    let (Ok(body), Ok(path)) = (serde_json::to_vec(r), socket_path()) else { return };
+    // Not running: nothing to tell.
+    if let Ok(mut s) = std::os::unix::net::UnixStream::connect(path) {
+        let _ = s.set_write_timeout(Some(std::time::Duration::from_secs(1)));
+        let _ = s.write_all(&body);
+    }
+}
+
+#[cfg(windows)]
 fn send(r: &PlanReading) {
     let Ok(body) = serde_json::to_vec(r) else { return };
     for _ in 0..5 {
@@ -145,7 +163,6 @@ fn send(r: &PlanReading) {
 /// Listens for reports while the panel runs.
 #[cfg(windows)]
 pub fn listen(app: tauri::AppHandle) {
-    use tauri::{Emitter, Manager};
     use tokio::io::AsyncReadExt;
     use tokio::net::windows::named_pipe::ServerOptions;
 
@@ -177,38 +194,75 @@ pub fn listen(app: tauri::AppHandle) {
             if tokio::time::timeout(std::time::Duration::from_secs(2), limited.read_to_end(&mut buf)).await.is_err() {
                 continue;
             }
-            let Ok(msg) = serde_json::from_slice::<PlanReading>(&buf) else { continue };
-            // A busy session reports every few seconds, nearly always the same
-            // figures: those stop here, before any file or database is read.
-            let now = Utc::now();
-            let reading = msg.sane(now);
-            let figures = reading.as_ref().map(|r| (r.five_hour.clone(), r.seven_day.clone()));
-            if repeats(&LAST.lock().unwrap_or_else(|e| e.into_inner()), &figures, now) {
+            take_in(&app, &buf);
+        }
+    });
+}
+
+/// Listens for reports while the panel runs.
+#[cfg(unix)]
+pub fn listen(app: tauri::AppHandle) {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::{UnixListener, UnixStream};
+
+    tauri::async_runtime::spawn(async move {
+        let Ok(path) = socket_path() else { return };
+        // A file left by a See Bar that is gone; one that answers stays.
+        if UnixStream::connect(&path).await.is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+        let server = match UnixListener::bind(&path) {
+            Ok(s) => s,
+            Err(e) => return eprintln!("claude plan: {e}"),
+        };
+        loop {
+            let Ok((client, _)) = server.accept().await else {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 continue;
-            }
-            let state = app.state::<crate::commands::AppState>();
-            // Taken off the panel: a session still running the plugin must not
-            // bring the row back.
-            if !shown(&state.conn()).unwrap_or(false) && !link().is_ok_and(|l| l.connected) {
-                continue;
-            }
-            // Every report counts as a check-in.
-            let saved = {
-                let conn = state.conn();
-                crate::db::atomic(&conn, || {
-                    mark_seen(&conn, now)?;
-                    reading.as_ref().map_or(Ok(()), |r| save(&conn, r))
-                })
             };
-            if saved.is_ok() {
-                *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((figures, now));
-            }
-            let _ = app.emit("claude-plan-seen", now.to_rfc3339());
-            if let Some(r) = &reading {
-                let _ = app.emit("claude-plan", r);
+            let mut buf = Vec::new();
+            let mut limited = client.take(64 * 1024);
+            let read = tokio::time::timeout(std::time::Duration::from_secs(2), limited.read_to_end(&mut buf)).await;
+            if read.is_ok() {
+                take_in(&app, &buf);
             }
         }
     });
+}
+
+/// One report from Claude Code.
+fn take_in(app: &tauri::AppHandle, buf: &[u8]) {
+    use tauri::{Emitter, Manager};
+    let Ok(msg) = serde_json::from_slice::<PlanReading>(buf) else { return };
+    // A busy session reports every few seconds, nearly always the same
+    // figures: those stop here, before any file or database is read.
+    let now = Utc::now();
+    let reading = msg.sane(now);
+    let figures = reading.as_ref().map(|r| (r.five_hour.clone(), r.seven_day.clone()));
+    if repeats(&LAST.lock().unwrap_or_else(|e| e.into_inner()), &figures, now) {
+        return;
+    }
+    let state = app.state::<crate::commands::AppState>();
+    // Taken off the panel: a session still running the plugin must not
+    // bring the row back.
+    if !shown(&state.conn()).unwrap_or(false) && !link().is_ok_and(|l| l.connected) {
+        return;
+    }
+    // Every report counts as a check-in.
+    let saved = {
+        let conn = state.conn();
+        crate::db::atomic(&conn, || {
+            mark_seen(&conn, now)?;
+            reading.as_ref().map_or(Ok(()), |r| save(&conn, r))
+        })
+    };
+    if saved.is_ok() {
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((figures, now));
+    }
+    let _ = app.emit("claude-plan-seen", now.to_rfc3339());
+    if let Some(r) = &reading {
+        let _ = app.emit("claude-plan", r);
+    }
 }
 
 type Figures = Option<(Option<PlanWindow>, Option<PlanWindow>)>;
@@ -221,9 +275,6 @@ static LAST: std::sync::Mutex<Option<(Figures, DateTime<Utc>)>> = std::sync::Mut
 fn repeats(last: &Option<(Figures, DateTime<Utc>)>, figures: &Figures, now: DateTime<Utc>) -> bool {
     last.as_ref().is_some_and(|(f, at)| (figures.is_none() || f == figures) && (Duration::zero()..Duration::minutes(5)).contains(&(now - *at)))
 }
-
-#[cfg(not(windows))]
-pub fn listen(_app: tauri::AppHandle) {}
 
 const KEY: &str = "claudePlan";
 
@@ -293,7 +344,7 @@ fn config_dir() -> AppResult<PathBuf> {
     if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(d));
     }
-    std::env::var_os("USERPROFILE")
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(|h| PathBuf::from(h).join(".claude"))
         .ok_or_else(|| AppError::Invalid("Can't find your user folder.".into()))
 }
@@ -309,8 +360,17 @@ fn plugin_dir() -> AppResult<PathBuf> {
 }
 
 fn our_exe() -> AppResult<String> {
+    // An AppImage runs from a folder that is gone when it ends.
+    if let Some(image) = std::env::var_os("APPIMAGE").filter(|_| cfg!(target_os = "linux")) {
+        return Ok(image.to_string_lossy().into_owned());
+    }
     let exe = std::env::current_exe()?;
-    let exe = exe.to_string_lossy().replace('\\', "/");
+    // Opened straight from a download, a Mac app runs from a passing copy.
+    if cfg!(target_os = "macos") && exe.components().any(|c| c.as_os_str() == "AppTranslocation") {
+        return Err(AppError::Invalid("Move See Bar to your Applications folder and open it from there first.".into()));
+    }
+    let exe = exe.to_string_lossy().into_owned();
+    let exe = if cfg!(windows) { exe.replace('\\', "/") } else { exe };
     Ok(exe.strip_prefix("//?/").unwrap_or(&exe).to_owned())
 }
 

@@ -1,7 +1,7 @@
 [package]
 name = "see-bar"
 version = "0.6.0"
-description = "See Bar: a docked Windows sidebar that vaults AI API keys and tracks their usage"
+description = "See Bar: a docked sidebar that vaults AI API keys and tracks their usage"
 license = "GPL-3.0-only"
 publish = false
 edition = "2024"
@@ -12,7 +12,7 @@ edition = "2024"
 # The `_lib` suffix keeps the lib name distinct from the bin name on Windows
 # (https://github.com/rust-lang/cargo/issues/8519).
 # rlib only: "staticlib"/"cdylib" are for Tauri mobile, and on the GNU toolchain
-# the cdylib fails to link ("export ordinal too large"). This app is Windows-only.
+# the cdylib fails to link ("export ordinal too large").
 name = "see_bar_lib"
 crate-type = ["rlib"]
 
@@ -33,7 +33,7 @@ argon2 = "0.5"
 base64 = "0.22"
 zeroize = { version = "1", features = ["zeroize_derive"] }
 thiserror = "2"
-# Provider calls. Schannel TLS: Windows cert store, no C toolchain needs.
+# Provider calls, over each system's own TLS and certificates.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "query", "system-proxy"] }
 tokio = { version = "1", features = ["time", "net", "io-util", "macros", "sync", "rt-multi-thread"] }
 # The local API: a small HTTP server on this PC only (already in the tree via reqwest).
@@ -41,6 +41,51 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(not(windows))'.dependencies]
+# The key that encrypts the vault lives in the Mac Keychain or the desktop's keyring.
+keyring = { version = "3", features = ["apple-native", "sync-secret-service", "crypto-rust"] }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+if-addrs = "0.13"
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+# Only what the panel uses; the defaults pull in every framework they touch.
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSEvent",
+    "NSGraphics",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSTrackingArea",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSDictionary",
+    "NSDistributedNotificationCenter",
+    "NSError",
+    "NSGeometry",
+    "NSNotification",
+    "NSString",
+    "objc2-core-foundation",
+] }
+objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+gdkx11 = "0.19"
+# polkit ("is it you?") and the screen lock and sleep signals.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+futures-util = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-future = "0.3"

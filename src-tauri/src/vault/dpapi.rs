@@ -1,4 +1,4 @@
-//! DPAPI wrap/unwrap (current-user scope).
+//! DPAPI wrap/unwrap (current-user scope). On Mac and Linux, `os_key` does it.
 //!
 //! Ciphertext produced here only decrypts for the same Windows account on the
 //! same machine. `wrap_version = 1` in the `keys` table marks this format.
@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 /// Mixed into every DPAPI call so other DPAPI users on this account cannot
 /// casually decrypt our blobs without also knowing this constant.
 /// Part of the vault format (from the app's first name): never change it.
+#[cfg(windows)]
 const ENTROPY: &[u8] = b"AI Tracker / keyledger / wrap v1";
 
 pub const WRAP_VERSION: i64 = 1;
@@ -80,15 +81,8 @@ mod imp {
 }
 
 #[cfg(not(windows))]
-mod imp {
-    use super::*;
-    pub fn protect(_: &[u8]) -> AppResult<Vec<u8>> {
-        Err(AppError::Vault("DPAPI is only available on Windows".into()))
-    }
-    pub fn unprotect(_: &[u8]) -> AppResult<Zeroizing<Vec<u8>>> {
-        Err(AppError::Vault("DPAPI is only available on Windows".into()))
-    }
-}
+#[path = "os_key.rs"]
+mod imp;
 
 pub fn protect(plain: &[u8]) -> AppResult<Vec<u8>> {
     imp::protect(plain)
@@ -108,7 +102,7 @@ pub fn decrypt(cipher: &[u8]) -> AppResult<SecretKey> {
     SecretKey::from_bytes(bytes).map_err(|_| AppError::Vault("decrypted key is not valid UTF-8".into()))
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -129,6 +123,7 @@ mod tests {
         assert!(decrypt(&c).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn wrong_entropy_fails() {
         // Blob from a different "application" (no entropy) must not open with ours.
@@ -143,6 +138,7 @@ mod tests {
         assert!(decrypt(&foreign).is_err());
     }
 
+    #[cfg(windows)]
     unsafe fn imp_take(out: windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB) -> Vec<u8> {
         unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec() }
     }

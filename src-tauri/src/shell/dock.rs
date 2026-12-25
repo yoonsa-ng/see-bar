@@ -11,7 +11,10 @@
 //! again, so the bar and its menus stay over it. Nobody reports fullscreen
 //! apps there either, so the watchdog looks for them. `fit` keeps maximized
 //! windows beside the panel.
+//!
+//! Mac and Linux place the panel their own way: `dock_mac` and `dock_linux`.
 
+#[cfg(windows)]
 use super::fit;
 use serde::Serialize;
 use std::sync::Mutex;
@@ -53,6 +56,7 @@ struct Dock {
 }
 
 impl Dock {
+    #[cfg(any(not(target_os = "macos"), test))]
     fn reserved_logical(&self) -> u32 {
         if self.cfg.auto_collapse { TAB_WIDTH } else { self.cfg.width }
     }
@@ -75,6 +79,7 @@ impl Dock {
 
 type Rect = (i32, i32, i32, i32);
 
+#[cfg(any(windows, test))]
 /// Where the panel goes when no shell takes AppBars: the left edge, as high
 /// as the work area, so it ends where the shell's own bar begins. The work
 /// area's left edge counts only when such a bar is there to have set it.
@@ -83,6 +88,7 @@ fn unreserved(mon: Rect, work: Rect, has_bar: bool, width: i32) -> Rect {
     (left, work.1, left + width, work.3)
 }
 
+#[cfg(any(windows, test))]
 /// Whether the window in front is a fullscreen app: it covers the monitor and
 /// isn't the desktop, or a normal maximized window (`framed_max`), which also
 /// covers it when the shell's bar hides itself.
@@ -101,7 +107,9 @@ static REGISTERED: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// Watchdog checks in a row that found our registered strip missing.
 static MISSED: AtomicU32 = AtomicU32::new(0);
+#[cfg(windows)]
 static CALLBACK_MSG: AtomicU32 = AtomicU32::new(0);
+#[cfg(windows)]
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 fn with_dock<R>(f: impl FnOnce(&mut Dock) -> R) -> Option<R> {
@@ -116,6 +124,21 @@ pub fn hwnd() -> isize {
 
 pub fn clamp_width(w: u32) -> u32 {
     w.clamp(MIN_WIDTH, MAX_WIDTH)
+}
+
+/// The panel's native window: an HWND, an `NSWindow*` or a `GtkApplicationWindow*`.
+pub fn native<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) -> tauri::Result<isize> {
+    #[cfg(windows)]
+    return Ok(w.hwnd()?.0 as isize);
+    #[cfg(target_os = "macos")]
+    return Ok(w.ns_window()? as isize);
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::glib::translate::ToGlibPtr;
+        // Kept alive for good: the panel lives as long as the app.
+        let ptr: *mut gtk::ffi::GtkApplicationWindow = w.gtk_window()?.to_glib_full();
+        Ok(ptr as isize)
+    }
 }
 
 /// Takes over the window: tool-window style, subclass, first placement.
@@ -183,6 +206,7 @@ pub fn set_visible(visible: bool) {
 fn remove_locked(d: &mut Dock) {
     win::remove(d.hwnd);
     d.last_reserved = None;
+    #[cfg(windows)]
     fit::set(None);
 }
 
@@ -245,11 +269,21 @@ pub fn check() {
 pub fn spawn_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     #[cfg(windows)]
     fit::spawn();
+    // Elsewhere a look around needs the window's own thread, and costs little.
+    #[cfg(not(windows))]
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if app.run_on_main_thread(check).is_err() {
+                break;
+            }
+        }
+    });
+    #[cfg(windows)]
     std::thread::spawn(move || {
         let mut last = None;
         for round in 0u32.. {
             std::thread::sleep(std::time::Duration::from_secs(2));
-            #[cfg(windows)]
             fit::check();
             let now = win::scene();
             if !needs_check(last.as_ref(), &now, MISSED.load(Ordering::SeqCst), round) {
@@ -263,6 +297,7 @@ pub fn spawn_watchdog<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     });
 }
 
+#[cfg(any(windows, test))]
 /// Everything `check` decides from.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Scene {
@@ -276,6 +311,7 @@ struct Scene {
     dpi: u32,
 }
 
+#[cfg(any(windows, test))]
 fn needs_check(last: Option<&Scene>, now: &Scene, missed: u32, round: u32) -> bool {
     last != Some(now) || (now.shown && (missed > 0 || round % 30 == 29))
 }
@@ -585,23 +621,17 @@ mod win {
     }
 }
 
-#[cfg(not(windows))]
-mod win {
-    use super::*;
-    pub fn install(_: isize) {}
-    pub fn apply(_: &mut Dock, _: bool) {}
-    pub fn remove(_: isize) {}
-    pub fn post_reapply(_: isize, _: bool) {}
-    pub fn reservation_holds(_: &Dock) -> bool {
-        true
-    }
-    pub fn fullscreen_in_front() -> bool {
-        false
-    }
-    pub fn scene() -> Scene {
-        Scene::default()
-    }
-}
+#[cfg(target_os = "macos")]
+#[path = "dock_mac.rs"]
+mod win;
+#[cfg(target_os = "macos")]
+pub use win::ON_POINTER;
+
+#[cfg(target_os = "linux")]
+#[path = "dock_linux.rs"]
+mod win;
+#[cfg(target_os = "linux")]
+pub use win::before_gtk;
 
 #[cfg(test)]
 mod tests {

@@ -7,6 +7,7 @@ import { money, OTHER } from "../lib/format";
 import { CopyIcon } from "./Icons";
 import { ClearsIn, type CopyState } from "./KeyRow";
 import { ProviderMark } from "./ProviderMark";
+import { PC, UNLOCK, isMac, isWindows } from "../lib/platform";
 
 const asNew = (s: ApiStep): NewStep => ({ keyId: s.keyId, model: s.model, baseUrl: s.baseUrl });
 
@@ -142,7 +143,7 @@ export function LocalApiRow({ open, stamp, unlocked, copy, onCopyKey, onCopyUrl 
               <button onClick={() => copyUrl(tailnet, "Tailnet URL")} title={`Copy the Tailscale address, which is encrypted: ${tailnet}`} aria-label="Copy API Relay's Tailscale address">Tailnet</button>
             )}
             <button onClick={copyPassword} disabled={copying}
-              title={unlocked ? "Copy the API key" : "Copy the API key (asks for Windows Hello)"} aria-label="Copy API Relay's key">Key</button>
+              title={unlocked ? "Copy the API key" : `Copy the API key (asks for ${UNLOCK})`} aria-label="Copy API Relay's key">Key</button>
           </span>
         )}
       </div>
@@ -346,13 +347,17 @@ export function LocalApi({ titled = false }: { titled?: boolean }) {
             </dd>
           </dl>
           <p className="hint">
-            For apps that let you set an OpenAI-compatible address. {api.lan ? "Programs on this PC and your network" : "Only programs on this PC"} can
+            For apps that let you set an OpenAI-compatible address. {api.lan ? `Programs on this ${PC} and your network` : `Only programs on this ${PC}`} can
             reach it, and any that has this password can spend your credits.
           </p>
           {api.lan && (
             <p className="hint">
-              Windows may ask once whether to allow See Bar on your network. If another PC can't connect, allow See Bar in
-              Windows Firewall. This PC has to be on, and its address can change when it restarts.
+              {isWindows
+                ? "Windows may ask once whether to allow See Bar on your network. If another PC can't connect, allow See Bar in Windows Firewall."
+                : isMac
+                  ? "Your Mac may ask once whether See Bar may take connections. If another computer can't connect, allow See Bar in System Settings › Network › Firewall."
+                  : `If another PC can't connect, allow port ${api.port} in this PC's firewall.`}{" "}
+              This {PC} has to be on, and its address can change when it restarts.
             </p>
           )}
         </>

@@ -17,7 +17,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/007_relay_spend.sql"),
 ];
 
-/// `%LOCALAPPDATA%\ng.yoonsa.seebar\`. Local-only,
+/// `%LOCALAPPDATA%\ng.yoonsa.seebar\`, or that folder in
+/// `~/Library/Application Support` (Mac) or `~/.local/share` (Linux). Local-only,
 /// permanently. Kept apart from the per-user install folder
 /// (`%LOCALAPPDATA%\See Bar\`) so the uninstaller never touches the vault.
 pub fn data_dir() -> AppResult<PathBuf> {
@@ -25,12 +26,31 @@ pub fn data_dir() -> AppResult<PathBuf> {
         std::fs::create_dir_all(&dir)?;
         return Ok(dir);
     }
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .ok_or_else(|| crate::error::AppError::Invalid("LOCALAPPDATA is not set".into()))?;
-    let dir = base.join(DATA_DIR);
+    let dir = base_dir()?.join(DATA_DIR);
     std::fs::create_dir_all(&dir)?;
+    // Nobody else's business, and the folder holds the socket `claude_plan` listens on.
+    #[cfg(unix)]
+    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     Ok(dir)
+}
+
+#[cfg(windows)]
+fn base_dir() -> AppResult<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| crate::error::AppError::Invalid("LOCALAPPDATA is not set".into()))
+}
+
+#[cfg(not(windows))]
+fn base_dir() -> AppResult<PathBuf> {
+    let set = |var: &str| std::env::var_os(var).map(PathBuf::from).filter(|d| d.is_absolute());
+    if cfg!(target_os = "linux")
+        && let Some(d) = set("XDG_DATA_HOME")
+    {
+        return Ok(d);
+    }
+    let rest = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/share" };
+    set("HOME").map(|h| h.join(rest)).ok_or_else(|| crate::error::AppError::Invalid("HOME is not set".into()))
 }
 
 const DATA_DIR: &str = "ng.yoonsa.seebar";

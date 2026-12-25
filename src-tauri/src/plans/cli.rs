@@ -25,18 +25,59 @@ fn dev_dir() -> Option<PathBuf> {
     std::env::var_os("SEE_BAR_CLI_DIR").map(PathBuf::from)
 }
 
-/// `name.exe` or the npm shim `name.cmd`: in `known` folders, then on PATH.
+/// What a program's file is called: `name.exe` or the npm shim `name.cmd` on Windows.
+#[cfg(windows)]
+const EXTENSIONS: &[&str] = &[".exe", ".cmd"];
+#[cfg(not(windows))]
+const EXTENSIONS: &[&str] = &[""];
+
+/// Where installers and package managers put programs. An app opened from the
+/// desktop doesn't get the PATH a terminal has, so these are searched too.
+#[cfg(windows)]
+fn usual() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+fn usual() -> Vec<PathBuf> {
+    let home = |rest| env_dir("HOME", rest);
+    let near = [home(".local/bin"), home(".npm-global/bin"), home(".bun/bin"), home(".volta/bin"), home("Library/pnpm"), home(".local/share/pnpm")];
+    let system = ["/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/snap/bin", "/usr/bin", "/bin"];
+    // Node from nvm lives in one folder per version.
+    let nvm = newest_in(home(".nvm/versions/node"), "bin/node").and_then(|n| Some(n.parent()?.to_path_buf()));
+    near.into_iter().flatten().chain(nvm).chain(system.map(PathBuf::from)).filter(|d| d.is_absolute()).collect()
+}
+
+/// Lets a program from outside run as the user's own would: an AppImage
+/// points its own process at the libraries inside it, which others trip over.
+pub fn outside(cmd: &mut Command) {
+    let Some(inside) = std::env::var_os("APPDIR").filter(|d| cfg!(target_os = "linux") && !d.is_empty()) else { return };
+    for (name, value) in std::env::vars_os() {
+        let parts: Vec<_> = std::env::split_paths(&value).collect();
+        let kept: Vec<_> = parts.iter().filter(|p| !p.starts_with(&inside)).collect();
+        if kept.len() == parts.len() {
+            continue;
+        }
+        match std::env::join_paths(kept) {
+            Ok(v) if !v.is_empty() => cmd.env(name, v),
+            _ => cmd.env_remove(name),
+        };
+    }
+    for ours in ["GDK_BACKEND", "GTK_THEME", "APPIMAGE", "ARGV0"] {
+        cmd.env_remove(ours);
+    }
+}
+
+/// The program `name`: in `known` folders, then on PATH, then in the usual ones.
 pub fn find(name: &str, known: &[Option<PathBuf>]) -> Option<PathBuf> {
-    let in_dir = |d: PathBuf| ["exe", "cmd"].iter().map(|e| d.join(format!("{name}.{e}"))).find(|p| p.is_file());
+    let in_dir = |d: PathBuf| EXTENSIONS.iter().map(|e| d.join(format!("{name}{e}"))).find(|p| p.is_file());
     if let Some(dir) = dev_dir() {
         return in_dir(dir);
     }
-    known.iter().flatten().cloned().find_map(in_dir).or_else(|| {
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            // Never a relative entry: it would depend on the current folder.
-            .filter(|d| d.is_absolute())
-            .find_map(in_dir)
-    })
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    // Never a relative entry: it would depend on the current folder.
+    let path = std::env::split_paths(&path).filter(|d| d.is_absolute());
+    known.iter().flatten().cloned().chain(path).chain(usual()).find_map(in_dir)
 }
 
 /// Newest `file` in the subfolders of `dir` (apps that keep their CLI in one
@@ -104,6 +145,18 @@ struct Running {
 impl Running {
     fn start(exe: &Path, args: &[&str], envs: &[(&str, &str)], stdin: Stdio) -> Result<Running, String> {
         let mut cmd = Command::new(exe);
+        outside(&mut cmd);
+        // npm's shims look for node on PATH.
+        #[cfg(unix)]
+        {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let near = exe.parent().map(Path::to_path_buf);
+            if let Ok(all) = std::env::join_paths(std::env::split_paths(&path).chain(near).chain(usual())) {
+                cmd.env("PATH", all);
+            }
+            // Its own group, so everything it starts can be ended with it.
+            std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        }
         cmd.args(args).envs(envs.iter().copied()).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
         // Its own folder, so no project of the user's is treated as a workspace.
         if let Some(dir) = exe.parent() {
@@ -121,12 +174,30 @@ impl Running {
         })
     }
 
+    #[cfg(windows)]
+    fn has_ended(&mut self) -> std::io::Result<bool> {
+        self.child.try_wait().map(|s| s.is_some())
+    }
+
+    /// Looks without collecting the exit: until that is done, its number (and
+    /// so its group's) can't go to another program, and `drop` ends the right one.
+    #[cfg(unix)]
+    fn has_ended(&mut self) -> std::io::Result<bool> {
+        // SAFETY: plain call; `info` is zeroed, which is how "not yet" reads.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        match unsafe { libc::waitid(libc::P_PID, self.child.id() as libc::id_t, &mut info, how) } {
+            0 => Ok(info.si_signo != 0),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    }
+
     /// True once it has ended by itself.
     fn ended_by(&mut self, deadline: Instant) -> bool {
         loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => return true,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            match self.has_ended() {
+                Ok(true) => return true,
+                Ok(false) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
                 _ => return false,
             }
         }
@@ -137,6 +208,11 @@ impl Drop for Running {
     fn drop(&mut self) {
         #[cfg(windows)]
         drop(self.job.take());
+        // SAFETY: the group is this child's own (see `start`), and it isn't collected yet.
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -320,6 +396,24 @@ fn header_length(line: &str) -> Option<u64> {
     name.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok())?
 }
 
+/// A stand-in program: `bat` for Windows, `sh` elsewhere.
+#[cfg(test)]
+pub fn script(dir: &Path, name: &str, bat: &str, sh: &str) -> PathBuf {
+    let path = dir.join(if cfg!(windows) { format!("{name}.cmd") } else { name.into() });
+    #[cfg(windows)]
+    std::fs::write(&path, format!("@echo off\r\n{bat}\r\n")).unwrap();
+    #[cfg(unix)]
+    {
+        // Moved into place by another program: one this process has just
+        // written can still be open in a child another test is starting.
+        let text = format!("#!/bin/sh\n{sh}\n");
+        let made = Command::new("/bin/sh").args(["-c", "printf %s \"$1\" > \"$2\" && chmod 700 \"$2\"", "sh", &text]).arg(&path).status();
+        assert!(made.unwrap().success());
+    }
+    let _ = (bat, sh);
+    path
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,13 +444,16 @@ mod tests {
     }
 
     /// A shim's grandchild must not outlive the check.
-    #[cfg(windows)]
     #[test]
     fn a_hung_tool_and_its_children_are_stopped() {
         let dir = tempfile::tempdir().unwrap();
-        let shim = dir.path().join("hung.cmd");
         let mark = dir.path().join("still-running");
-        std::fs::write(&shim, "@echo off\r\ncmd /c \"ping -n 4 127.0.0.1 >nul & echo x> still-running\"\r\n").unwrap();
+        let shim = script(
+            dir.path(),
+            "hung",
+            "cmd /c \"ping -n 4 127.0.0.1 >nul & echo x> still-running\"",
+            "sh -c 'sleep 3; echo x > still-running' &\nwait",
+        );
         let t = Instant::now();
         let e = run(&shim, &[], &[], Duration::from_millis(800)).err().unwrap();
         assert!(e.contains("in time"), "{e}");

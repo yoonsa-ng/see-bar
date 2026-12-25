@@ -5,6 +5,8 @@ mod commands;
 pub mod db;
 pub mod error;
 mod gateway;
+#[cfg_attr(target_os = "macos", path = "hello_mac.rs")]
+#[cfg_attr(target_os = "linux", path = "hello_linux.rs")]
 mod hello;
 mod logo;
 pub mod plans;
@@ -20,21 +22,40 @@ use shell::dock;
 use std::sync::Mutex;
 use tauri::{Manager, RunEvent, WindowEvent};
 
+/// The same through the system's own dialog program; the text goes in as
+/// arguments, never as part of a script.
+#[cfg(not(windows))]
+fn say_cannot_start(text: &str) {
+    let title = "See Bar";
+    let run = |exe: &str, args: &[&str]| std::process::Command::new(exe).args(args).status().is_ok();
+    if cfg!(target_os = "macos") {
+        let script = "on run a\ndisplay alert (item 1 of a) message (item 2 of a) as critical\nend run";
+        run("/usr/bin/osascript", &["-e", script, title, text]);
+    } else {
+        let _ = run("zenity", &["--error", "--no-markup", "--title", title, "--text", text])
+            || run("kdialog", &["--title", title, "--error", text]);
+    }
+}
+
 /// There is no panel yet to show this in, and closing without a word looks
 /// like See Bar doesn't start at all.
 fn cannot_start(why: &str) {
     eprintln!("could not open the vault: {why}");
+    let at = db::data_dir().map(|d| d.join("vault.db").display().to_string()).unwrap_or_default();
+    let text = format!("See Bar couldn't open its vault, so it didn't start. Nothing was changed.\n\n{why}\n\n{at}");
+    #[cfg(not(windows))]
+    say_cannot_start(&text);
     #[cfg(windows)]
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_SETFOREGROUND, MessageBoxW};
-        let at = db::data_dir().map(|d| d.join("vault.db").display().to_string()).unwrap_or_default();
-        let text = format!("See Bar couldn't open its vault, so it didn't start. Nothing was changed.\n\n{why}\n\n{at}");
         MessageBoxW(None, &windows::core::HSTRING::from(text), windows::core::w!("See Bar"), MB_ICONERROR | MB_SETFOREGROUND);
     }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    dock::before_gtk();
     // `--no-dock`: run as a floating window (development), so a crashing dev
     // build never leaves a reserved strip behind.
     let no_dock = std::env::args().any(|a| a == "--no-dock");
@@ -71,7 +92,11 @@ pub fn run() {
     if db::dev_data_dir().is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| shell::show(app)));
     }
-    let app = builder
+    // Opening at login leaves the user's app in front.
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(false);
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut app = builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
@@ -79,8 +104,16 @@ pub fn run() {
         .setup(move |app| {
             let s = settings::load(&app.state::<AppState>().conn());
             let win = app.get_webview_window(shell::MAIN).expect("main window");
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::Emitter;
+                let app = app.handle().clone();
+                let _ = dock::ON_POINTER.set(Box::new(move |inside| {
+                    let _ = app.emit_to(shell::MAIN, "pointer-inside", inside);
+                }));
+            }
             dock::init(
-                win.hwnd()?.0 as isize,
+                dock::native(&win)?,
                 dock::DockConfig {
                     enabled: !no_dock,
                     width: s.width,
@@ -165,11 +198,18 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building See Bar");
+    // No Dock icon, not even a flash of one while starting.
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-    app.run(|_app, ev| {
-        if let RunEvent::Exit = ev {
+    app.run(|_app, ev| match ev {
+        RunEvent::Exit => {
             clipboard::clear_pending(dock::hwnd());
             dock::remove();
         }
+        // Opened again from Finder or Spotlight.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => shell::show(_app),
+        _ => {}
     });
 }

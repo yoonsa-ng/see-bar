@@ -9,7 +9,12 @@ use crate::error::{AppError, AppResult};
 use zeroize::Zeroizing;
 
 /// RSA ciphertext and maximum PKCS#1 v1.5 payload for a 2048-bit key.
+#[cfg(windows)]
 const KEY_BITS: u32 = 2048;
+
+/// Mac and Linux have no such key for an app like this one: there, unlocking
+/// is a check only, and no key can be bound to it.
+pub const SUPPORTED: bool = cfg!(windows);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Missing {

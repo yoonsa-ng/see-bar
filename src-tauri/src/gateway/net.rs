@@ -1,7 +1,9 @@
 //! Who may reach API Relay: this PC, or also the user's own networks.
 
 use serde::Serialize;
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+#[cfg(windows)]
+use std::net::ToSocketAddrs;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// IPv4 only: that is what `addresses` hands out.
 pub fn listen_on(lan: bool) -> Ipv4Addr {
@@ -56,20 +58,27 @@ pub struct Address {
 
 /// This PC's addresses on the user's networks, Tailscale last.
 pub fn addresses(port: u16) -> Vec<Address> {
-    let name = std::env::var("COMPUTERNAME").unwrap_or_default();
-    // Windows answers for its own name itself, without asking the network.
-    let mut ips: Vec<Ipv4Addr> = (name.as_str(), port)
-        .to_socket_addrs()
-        .into_iter()
-        .flatten()
-        .filter_map(|a| match a.ip() {
-            IpAddr::V4(ip) if is_own_network(ip) && !ip.is_link_local() => Some(ip),
-            _ => None,
-        })
-        .collect();
+    let mut ips = own_ips();
+    ips.retain(|ip| is_own_network(*ip) && !ip.is_link_local());
     ips.sort_by_key(|ip| is_tailscale(*ip));
     ips.dedup();
     ips.into_iter().map(|ip| Address { url: format!("http://{ip}:{port}/v1"), tailscale: is_tailscale(ip) }).collect()
+}
+
+#[cfg(windows)]
+fn own_ips() -> Vec<Ipv4Addr> {
+    let name = std::env::var("COMPUTERNAME").unwrap_or_default();
+    // Windows answers for its own name itself, without asking the network.
+    let found = (name.as_str(), 0).to_socket_addrs().into_iter().flatten();
+    found.filter_map(|a| if let IpAddr::V4(ip) = a.ip() { Some(ip) } else { None }).collect()
+}
+
+#[cfg(not(windows))]
+fn own_ips() -> Vec<Ipv4Addr> {
+    // Networks for containers and virtual machines inside this PC lead nowhere from outside.
+    let inside = |name: &str| ["docker", "br-", "veth", "virbr", "vmnet", "bridge"].iter().any(|p| name.starts_with(p));
+    let found = if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter(|i| !inside(&i.name));
+    found.filter_map(|i| if let IpAddr::V4(ip) = i.ip() { Some(ip) } else { None }).collect()
 }
 
 #[cfg(test)]

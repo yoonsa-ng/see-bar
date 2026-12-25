@@ -6,7 +6,6 @@
 
 use crate::error::{AppError, AppResult};
 
-#[cfg(windows)]
 pub fn verify(hwnd: isize, message: &str) -> AppResult<()> {
     use windows::Security::Credentials::UI::{UserConsentVerificationResult as R, UserConsentVerifier};
     use windows::Win32::Foundation::HWND;
@@ -33,9 +32,4 @@ pub fn verify(hwnd: isize, message: &str) -> AppResult<()> {
         R::RetriesExhausted => Err(AppError::Invalid("Too many failed attempts. Try again later.".into())),
         other => Err(AppError::Invalid(format!("Windows Hello returned an unexpected result ({}).", other.0))),
     }
-}
-
-#[cfg(not(windows))]
-pub fn verify(_: isize, _: &str) -> AppResult<()> {
-    Err(AppError::Invalid("Windows Hello is only available on Windows.".into()))
 }

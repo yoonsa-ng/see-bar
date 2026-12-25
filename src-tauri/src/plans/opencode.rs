@@ -12,6 +12,7 @@ use std::time::Duration;
 /// OpenCode often has several copies: npm, its own installer, and the one the
 /// desktop app keeps per version. They share one database, which newer
 /// versions migrate, so the newest copy is the one to ask.
+#[cfg(windows)]
 pub fn find() -> Option<PathBuf> {
     let found = cli::find("opencode", &[]);
     if cfg!(debug_assertions) && std::env::var_os("SEE_BAR_CLI_DIR").is_some() {
@@ -27,6 +28,15 @@ pub fn find() -> Option<PathBuf> {
         .filter(|e| e.file_name().to_string_lossy().contains("opencode"))
         .filter_map(|e| cli::newest_in(Some(e.path().join("cli")), "opencode-cli.exe"));
     cli::newest([found.clone(), npm, own].into_iter().flatten().chain(desktop)).or(found)
+}
+
+#[cfg(not(windows))]
+pub fn find() -> Option<PathBuf> {
+    let app = |dir: Option<PathBuf>| dir.map(|d| d.join("OpenCode.app/Contents/MacOS/opencode-cli")).filter(|p| p.is_file());
+    cli::find("opencode", &[cli::env_dir("HOME", ".opencode/bin")])
+        .or_else(|| cli::find("opencode-cli", &[]))
+        .or_else(|| app(Some("/Applications".into())))
+        .or_else(|| app(cli::env_dir("HOME", "Applications")))
 }
 
 /// `--days` counts whole days before today, so 6 is a week with today in it.
@@ -117,18 +127,26 @@ mod tests {
         assert!(parse("{}").is_none());
     }
 
-    #[cfg(windows)]
     #[test]
     fn asks_for_a_week_and_a_month() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("29.json"), MONTH_OUT).unwrap();
         std::fs::write(dir.path().join("6.json"), r#"{"cost":0,"models":[]}"#).unwrap();
-        let exe = dir.path().join("opencode.cmd");
-        std::fs::write(&exe, "@echo off\r\nif \"%1 %2\"==\"stats --days\" type \"%~dp0%3.json\"\r\n").unwrap();
+        let exe = cli::script(
+            dir.path(),
+            "opencode",
+            r#"if "%1 %2"=="stats --days" type "%~dp0%3.json""#,
+            r#"[ "$1 $2" = "stats --days" ] && cat "$(dirname "$0")/$3.json""#,
+        );
         let s = ask(&exe, Duration::from_secs(20)).unwrap().spend.unwrap();
         assert_eq!(s.iter().map(|s| s.days30).sum::<f64>(), 13.5);
         assert_eq!(s.iter().map(|s| s.days7).sum::<f64>(), 0.0);
-        std::fs::write(&exe, "@echo off\r\necho Unknown argument: json 1>&2\r\nexit /b 1\r\n").unwrap();
+        let exe = cli::script(
+            dir.path(),
+            "old",
+            "echo Unknown argument: json 1>&2\r\nexit /b 1",
+            "echo Unknown argument: json >&2; exit 1",
+        );
         assert!(ask(&exe, Duration::from_secs(20)).unwrap_err().contains("Update OpenCode"));
     }
 }

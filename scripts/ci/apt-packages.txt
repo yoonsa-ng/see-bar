@@ -1,0 +1,5 @@
+# To build
+build-essential pkg-config file patchelf rpm libwebkit2gtk-4.1-dev libgtk-3-dev
+libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev
+# To run it on a screen nobody sees
+xvfb openbox xdotool x11-utils xterm dbus-x11 gnome-keyring imagemagick policykit-1

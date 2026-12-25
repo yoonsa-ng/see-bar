@@ -109,11 +109,56 @@ mod win {
 #[cfg(not(windows))]
 mod win {
     use super::*;
-    pub fn set_secret(_: isize, _: &SecretKey) -> AppResult<u32> {
-        Err(AppError::Invalid("Clipboard is only implemented on Windows.".into()))
+    use arboard::Clipboard;
+    use std::hash::{BuildHasher, RandomState};
+    use std::sync::LazyLock;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static COPIES: AtomicU32 = AtomicU32::new(0);
+    /// Which copy is ours, and a hash of it: the key itself isn't kept.
+    static OURS: Mutex<Option<(u32, u64)>> = Mutex::new(None);
+    static HASH: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    /// Stays open: on Linux a copied text goes when its owner does.
+    static BOARD: Mutex<Option<Clipboard>> = Mutex::new(None);
+
+    fn with<T>(f: impl FnOnce(&mut Clipboard) -> Result<T, arboard::Error>) -> Result<T, arboard::Error> {
+        let mut board = BOARD.lock().unwrap_or_else(|e| e.into_inner());
+        if board.is_none() {
+            *board = Some(Clipboard::new()?);
+        }
+        f(board.as_mut().expect("just opened"))
     }
-    pub fn clear_if_unchanged(_: isize, _: u32, _: u32) -> bool {
-        true
+
+    fn ours() -> std::sync::MutexGuard<'static, Option<(u32, u64)>> {
+        OURS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_secret(_: isize, secret: &SecretKey) -> AppResult<u32> {
+        #[cfg(target_os = "macos")]
+        use arboard::SetExtApple as _;
+        #[cfg(target_os = "linux")]
+        use arboard::SetExtLinux as _;
+        // Marked as a password, which clipboard managers skip.
+        with(|b| b.set().exclude_from_history().text(secret.expose()))
+            .map_err(|_| AppError::Invalid("Couldn't write to the clipboard.".into()))?;
+        let copy = COPIES.fetch_add(1, Ordering::SeqCst) + 1;
+        *ours() = Some((copy, HASH.hash_one(secret.expose())));
+        Ok(copy)
+    }
+
+    /// Whether the key is off the clipboard: cleared now, or replaced by
+    /// something else. False when it couldn't be cleared.
+    pub fn clear_if_unchanged(_: isize, copy: u32, _: u32) -> bool {
+        let Some((_, hash)) = ours().filter(|(c, _)| *c == copy) else { return true };
+        let gone = match with(|b| b.get_text()).map(zeroize::Zeroizing::new) {
+            Ok(text) if HASH.hash_one(text.as_str()) == hash => with(|b| b.clear()).is_ok(),
+            Ok(_) | Err(arboard::Error::ContentNotAvailable) => true,
+            Err(_) => false,
+        };
+        if gone {
+            *ours() = None;
+        }
+        gone
     }
 }
 

@@ -56,42 +56,39 @@ pub fn clear_wrapped_master(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
-fn sealed(master: &Master, plain: &[u8]) -> AppResult<Vec<u8>> {
+/// AES-256-GCM: a fresh nonce, then the ciphertext.
+pub(super) fn sealed(master: &Master, plain: &[u8], aad: &[u8]) -> AppResult<Vec<u8>> {
     let cipher = Aes256Gcm::new_from_slice(master.as_ref()).expect("32-byte key");
     let mut nonce = [0u8; NONCE];
     OsRng.fill_bytes(&mut nonce);
     let ct = cipher
-        .encrypt(Nonce::from_slice(&nonce), Payload { msg: plain, aad: AAD })
+        .encrypt(Nonce::from_slice(&nonce), Payload { msg: plain, aad })
         .map_err(|_| AppError::Vault("encrypt failed".into()))?;
     let mut out = nonce.to_vec();
     out.extend_from_slice(&ct);
     Ok(out)
 }
 
-fn opened(master: &Master, blob: &[u8]) -> AppResult<Zeroizing<Vec<u8>>> {
-    if blob.len() <= NONCE {
-        return Err(AppError::Vault("decrypt failed (short)".into()));
-    }
+/// None when it was changed, cut short, or sealed under another key.
+pub(super) fn opened(master: &Master, blob: &[u8], aad: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let (nonce, ct) = blob.split_at_checked(NONCE)?;
     let cipher = Aes256Gcm::new_from_slice(master.as_ref()).expect("32-byte key");
-    let (nonce, ct) = blob.split_at(NONCE);
-    cipher
-        .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad: AAD })
-        .map(Zeroizing::new)
-        .map_err(|_| AppError::Vault("decrypt failed: this key was sealed under a different Windows Hello key".into()))
+    cipher.decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad }).ok().map(Zeroizing::new)
 }
 
 /// Seals a key under the master key, then DPAPI-wraps it.
 pub fn encrypt(master: &Master, key: &SecretKey) -> AppResult<Vec<u8>> {
-    dpapi::protect(&sealed(master, key.expose().as_bytes())?)
+    dpapi::protect(&sealed(master, key.expose().as_bytes(), AAD)?)
 }
 
 pub fn decrypt(master: &Master, cipher: &[u8]) -> AppResult<SecretKey> {
     let inner = dpapi::unprotect(cipher)?;
-    let plain = opened(master, &inner)?;
+    let plain = opened(master, &inner, AAD)
+        .ok_or_else(|| AppError::Vault("decrypt failed: this key was sealed under a different Windows Hello key".into()))?;
     SecretKey::from_bytes(plain).map_err(|_| AppError::Vault("decrypted key is not valid UTF-8".into()))
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -112,10 +109,11 @@ mod tests {
     #[test]
     fn tamper_is_detected() {
         let m = new_master();
-        let mut inner = sealed(&m, b"sk-FAKEFAKE-tamper").unwrap();
+        let mut inner = sealed(&m, b"sk-FAKEFAKE-tamper", AAD).unwrap();
         let n = inner.len();
         inner[n - 1] ^= 1;
-        assert!(opened(&m, &inner).is_err());
+        assert!(opened(&m, &inner, AAD).is_none());
+        assert!(opened(&m, &inner[..5], AAD).is_none());
     }
 
     #[test]

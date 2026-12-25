@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb", "rpm", "appimage"],
+    "category": "Utility",
+    "shortDescription": "AI API keys and usage in a sidebar",
+    "longDescription": "See Bar is a sidebar for the left edge of the screen. It keeps your AI API keys in an encrypted vault and shows what they use.",
+    "linux": {
+      "deb": {
+        "section": "utils",
+        "depends": ["polkitd | policykit-1"],
+        "files": {
+          "/usr/share/polkit-1/actions/ng.yoonsa.seebar.policy": "linux/ng.yoonsa.seebar.policy"
+        }
+      },
+      "rpm": {
+        "depends": ["polkit"],
+        "files": {
+          "/usr/share/polkit-1/actions/ng.yoonsa.seebar.policy": "linux/ng.yoonsa.seebar.policy"
+        }
+      }
+    }
+  }
+}

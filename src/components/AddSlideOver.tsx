@@ -4,6 +4,7 @@ import { adminKeyName, OTHER, parseAmount, providerNote, usesBudget } from "../l
 import { ClaudePlanConnect } from "./ClaudePlan";
 import { PLAN_TOOLS, PlanConnect } from "./PlanRows";
 import { ProviderMark } from "./ProviderMark";
+import { SEALED, capital, isWindows } from "../lib/platform";
 
 interface Props {
   providers: Provider[];
@@ -245,7 +246,7 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
               <p className="scope-warn">
                 {provider.displayName} reports usage only to a <strong>{adminKeyName(provider.id)}</strong>, which can
                 manage your whole {provider.id === "xai" ? "team" : "organization"}: members, API keys and billing. See Bar only reads costs with it, vaults it separately
-                behind Windows Hello (figures update while unlocked), and never shows or copies it. Figures are the organization's spend, not this key's. Leave it empty to save the
+                {isWindows && " behind Windows Hello (figures update while unlocked)"}, and never shows or copies it. Figures are the organization's spend, not this key's. Leave it empty to save the
                 key without tracking; you can add one later.
               </p>
               <label>
@@ -303,12 +304,12 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
           </button>
           <p className="hint">
             {willCheck
-              ? `${provider.id === "cloudflare" ? "A few calls" : "One call"} to ${provider.displayName} ${provider.id === "cloudflare" ? "confirm" : "confirms"} the ${needsAdmin ? "admin key and reads this month's costs" : provider.class === "P" ? "key and reads its limits" : provider.id === "cloudflare" ? "token and read what it may see" : "key and reads its balance"}. Then it's encrypted with Windows DPAPI; only the last 4 characters are shown.`
+              ? `${provider.id === "cloudflare" ? "A few calls" : "One call"} to ${provider.displayName} ${provider.id === "cloudflare" ? "confirm" : "confirms"} the ${needsAdmin ? "admin key and reads this month's costs" : provider.class === "P" ? "key and reads its limits" : provider.id === "cloudflare" ? "token and read what it may see" : "key and reads its balance"}. Then it's ${SEALED}; only the last 4 characters are shown.`
               : needsAdmin
-                ? "Encrypted with Windows DPAPI before it touches disk. Without an admin key the row has no live figures; you can enter a balance by hand."
+                ? `${capital(SEALED)} before it touches disk. Without an admin key the row has no live figures; you can enter a balance by hand.`
                 : isCustom
-                  ? "Encrypted with Windows DPAPI before it touches disk. The key isn't sent anywhere. If the API has a balance, you can type it in later."
-                  : "Encrypted with Windows DPAPI before it touches disk. This provider has no billing API: enter balances by hand in the key's detail view."}
+                  ? `${capital(SEALED)} before it touches disk. The key isn't sent anywhere. If the API has a balance, you can type it in later.`
+                  : `${capital(SEALED)} before it touches disk. This provider has no billing API: enter balances by hand in the key's detail view.`}
           </p>
         </form>
       )}

@@ -11,8 +11,14 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// Where the official installer puts it, else PATH.
+#[cfg(windows)]
 pub fn find() -> Option<PathBuf> {
     cli::find("agy", &[cli::env_dir("LOCALAPPDATA", r"agy\bin")])
+}
+
+#[cfg(not(windows))]
+pub fn find() -> Option<PathBuf> {
+    cli::find("agy", &[])
 }
 
 pub fn ask(exe: &Path, timeout: std::time::Duration) -> Result<Reading, String> {
@@ -147,24 +153,27 @@ mod tests {
         assert!(parse(r#"{"status":"SUCCESS","response":"hi"}"#, now()).unwrap_err().contains("no quota"));
     }
 
-    #[cfg(windows)]
     #[test]
     fn runs_the_cli_and_gives_up_on_a_hung_one() {
         let dir = std::env::temp_dir().join(format!("see-bar-agy-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let script = |name: &str, body: &str| {
-            let p = dir.join(name);
-            std::fs::write(&p, format!("@echo off\r\n{body}\r\n")).unwrap();
-            p
-        };
+        let script = |name: &str, bat: &str, sh: &str| cli::script(&dir, name, bat, sh);
         let secs = std::time::Duration::from_secs;
         std::fs::write(dir.join("a.json"), REAL).unwrap();
         // Only answers the exact, quota-free call.
-        let ok = script("ok.cmd", r#"if "%1 %2 %3 %4"=="-p /usage --output-format json" type "%~dp0a.json""#);
+        let ok = script(
+            "ok",
+            r#"if "%1 %2 %3 %4"=="-p /usage --output-format json" type "%~dp0a.json""#,
+            r#"[ "$*" = "-p /usage --output-format json" ] && cat "$(dirname "$0")/a.json""#,
+        );
         assert_eq!(ask(&ok, secs(20)).unwrap().groups.len(), 2);
-        let out = script("out.cmd", "echo Error: authentication required 1>&2\r\nexit /b 1");
+        let out = script(
+            "out",
+            "echo Error: authentication required 1>&2\r\nexit /b 1",
+            "echo Error: authentication required >&2; exit 1",
+        );
         assert!(ask(&out, secs(20)).unwrap_err().contains("isn't signed in"));
-        let hung = script("hung.cmd", "ping -n 6 127.0.0.1 >nul");
+        let hung = script("hung", "ping -n 6 127.0.0.1 >nul", "sleep 5");
         let t = std::time::Instant::now();
         assert!(ask(&hung, secs(1)).unwrap_err().contains("in time"));
         assert!(t.elapsed() < secs(4));

@@ -266,7 +266,7 @@ fn add_all(
     Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::{open, snapshots};

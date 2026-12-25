@@ -4,7 +4,9 @@
 //! Low memory lets Windows move the page's memory to disk, so the panel asks
 //! for it only while the vault is locked and no key or form is open.
 
-use tauri::{AppHandle, Manager, Runtime};
+#[cfg(windows)]
+use tauri::Manager;
+use tauri::{AppHandle, Runtime};
 
 /// The page says it is idle (`true`) or in use again. Best effort.
 pub fn rest<R: Runtime>(app: &AppHandle<R>, resting: bool) {

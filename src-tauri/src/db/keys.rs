@@ -400,7 +400,7 @@ pub fn set_bound(conn: &Connection, id: i64, on: bool, master: &Master) -> AppRe
     Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::db;

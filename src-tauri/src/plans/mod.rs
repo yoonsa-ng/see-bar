@@ -8,6 +8,8 @@ mod codex;
 mod copilot;
 mod opencode;
 
+pub use cli::outside;
+
 use crate::commands::AppState;
 use crate::error::{AppError, AppResult};
 use chrono::{DateTime, Duration, Utc};
@@ -61,10 +63,10 @@ impl Tool {
 
     fn missing(self) -> String {
         match self {
-            Tool::Antigravity => "The Antigravity CLI (agy) isn't on this PC.",
-            Tool::Codex => "Codex isn't on this PC.",
-            Tool::Copilot => "The Copilot CLI isn't on this PC.",
-            Tool::OpenCode => "OpenCode isn't on this PC.",
+            Tool::Antigravity => "The Antigravity CLI (agy) isn't on this computer.",
+            Tool::Codex => "Codex isn't on this computer.",
+            Tool::Copilot => "The Copilot CLI isn't on this computer.",
+            Tool::OpenCode => "OpenCode isn't on this computer.",
         }
         .into()
     }

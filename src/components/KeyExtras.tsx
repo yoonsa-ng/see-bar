@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { errorText, ipc, type KeyRow, type Point } from "../lib/ipc";
 import { adminKeyName, money, parseAmount, usesAdminKey } from "../lib/format";
+import { isWindows } from "../lib/platform";
 
 /** Hand-rolled SVG sparkline of the last 30 days. */
 export function Sparkline({ row }: { row: KeyRow }) {
@@ -213,7 +214,7 @@ export function AdminKey({ row, onChanged }: { row: KeyRow; onChanged: (r: KeyRo
                 <button className="link small-link" onClick={() => setAdding(true)}>Replace</button>
                 <button className="link small-link" onClick={() => setConfirmDrop(true)}>Remove</button>
               </span>
-              <HelloSwitch row={row} admin onChanged={onChanged} />
+              {isWindows && <HelloSwitch row={row} admin onChanged={onChanged} />}
             </>
           )
         ) : !adding ? (
@@ -225,7 +226,7 @@ export function AdminKey({ row, onChanged }: { row: KeyRow; onChanged: (r: KeyRo
           <div className="admin-add">
             <p className="scope-warn">
               A {name} can manage your whole {row.providerName} {row.providerId === "xai" ? "team" : "organization"}. See
-              Bar only reads billing with it, keeps it behind Windows Hello, and never shows or copies it. Figures
+              Bar only reads billing with it, {isWindows && "keeps it behind Windows Hello, "}and never shows or copies it. Figures
               cover the whole {row.providerId === "xai" ? "team" : "organization"}.
             </p>
             <form

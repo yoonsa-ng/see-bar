@@ -6,6 +6,7 @@ import { ProviderMark } from "./ProviderMark";
 import { CopyIcon } from "./Icons";
 import { Limits, SpendFigures, totals, windowLabel } from "./PlanRows";
 import { AdminKey, AlertThreshold, Budget, HelloSwitch, ManualBalance, Sparkline, Website } from "./KeyExtras";
+import { PC, UNLOCK, isWindows } from "../lib/platform";
 
 /** `until`: when the clipboard is cleared (ms), or null for never. */
 export type CopyState = { until: number | null } | null;
@@ -158,7 +159,7 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
           className="icon-btn copy-btn"
           onClick={copyKey}
           disabled={copying}
-          title={unlocked ? "Copy key" : "Copy key (asks for Windows Hello)"}
+          title={unlocked ? "Copy key" : `Copy key (asks for ${UNLOCK})`}
           aria-label={`Copy ${row.providerName} key`}
         >
           {copying ? <span className="spinner" aria-hidden="true" /> : <CopyIcon />}
@@ -210,7 +211,7 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
                 <span className="revealed">
                   <span className="mono">{mask(row.last4)}</span>
                   <button className="link small-link" onClick={reveal} disabled={busy}>
-                    {unlocked ? "Reveal" : "Reveal (Hello)"}
+                    {unlocked ? "Reveal" : isWindows ? "Reveal (Hello)" : "Reveal (asks first)"}
                   </button>
                 </span>
               )}
@@ -239,13 +240,13 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
                 <dd>
                   {money(via.days30)}
                   <span className="prov-tag derived">estimate</span>
-                  <span className="sub"> in 30 days, {money(via.days7)} in 7. Only counts use through OpenCode on this PC.</span>
+                  <span className="sub"> in 30 days, {money(via.days7)} in 7. Only counts use through OpenCode on this {PC}.</span>
                 </dd>
               </>
             )}
             <dt>Protection</dt>
             <dd>
-              <HelloSwitch row={row} onChanged={onChanged} />
+              {isWindows && <HelloSwitch row={row} onChanged={onChanged} />}
             </dd>
             {usesAdminKey(row.providerId) ? (
               <AdminKey row={row} onChanged={onChanged} />
@@ -336,7 +337,7 @@ function Figures({ row, via }: { row: Row; via: { days7: number; days30: number 
   if (u && u.limits.length > 0) return <Limits limits={u.limits} stale={row.lastError !== null} />;
   if (row.providerClass === "P" || (u && isEmpty(u))) return null;
   // No billing API and no balance entered: OpenCode's estimate beats a dash.
-  if (!row.tracked && !u && via) return <SpendFigures {...via} title="Estimated by OpenCode, for what you did in it on this PC" />;
+  if (!row.tracked && !u && via) return <SpendFigures {...via} title={`Estimated by OpenCode, for what you did in it on this ${PC}`} />;
   // Most other APIs have no balance to show; one appears once it is entered.
   if (!row.tracked && !u && row.providerId === OTHER) return null;
   if (!row.tracked && !u) {

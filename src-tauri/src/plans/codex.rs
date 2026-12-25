@@ -12,9 +12,17 @@ use std::time::Duration;
 
 /// PATH first (npm, winget), the standalone installer's folder, then the copy
 /// the Codex desktop app keeps.
+#[cfg(windows)]
 pub fn find() -> Option<PathBuf> {
     cli::find("codex", &[cli::env_dir("LOCALAPPDATA", r"Programs\OpenAI\Codex\bin"), cli::env_dir("APPDATA", "npm")])
         .or_else(|| cli::newest_in(cli::env_dir("LOCALAPPDATA", r"OpenAI\Codex\bin"), "codex.exe"))
+}
+
+#[cfg(not(windows))]
+pub fn find() -> Option<PathBuf> {
+    // The Codex app carries the program inside it.
+    let app = |dir: Option<PathBuf>| dir.map(|d| d.join("Codex.app/Contents/Resources"));
+    cli::find("codex", &[]).or_else(|| cli::find("codex", &[app(Some("/Applications".into())), app(cli::env_dir("HOME", "Applications"))]))
 }
 
 pub fn ask(exe: &Path, timeout: Duration) -> Result<Reading, String> {

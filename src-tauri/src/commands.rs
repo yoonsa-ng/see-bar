@@ -129,7 +129,7 @@ pub async fn add_key(
         crate::alerts::publish(&app, toast);
         id
     };
-    let note = if has_admin { bind_admin(&app, &state, id).await } else { None };
+    let note = if has_admin && ngc::SUPPORTED { bind_admin(&app, &state, id).await } else { None };
     let row = keys::get(&state.conn(), id)?;
     if row.custom_base_url.is_some() {
         // The row shows at once; its logo follows when the site answers.
@@ -202,7 +202,7 @@ pub async fn set_admin_key(
         let toast = crate::alerts::evaluate(&conn, id)?;
         crate::alerts::publish(&app, toast);
     }
-    let note = bind_admin(&app, &state, id).await;
+    let note = if ngc::SUPPORTED { bind_admin(&app, &state, id).await } else { None };
     Ok(AddOutcome { row: Some(keys::get(&state.conn(), id)?), check_error: None, note })
 }
 
@@ -458,6 +458,9 @@ pub async fn set_key_bound(
     admin: bool,
     on: bool,
 ) -> AppResult<keys::KeyRow> {
+    if !ngc::SUPPORTED {
+        return Err(AppError::Invalid("Only Windows can bind a key to its own check.".into()));
+    }
     let master = ensure_master(&app, &state).await?;
     let conn = state.conn();
     let target = if admin { keys::admin_child(&conn, id)?.ok_or(AppError::NotFound)? } else { id };
@@ -576,7 +579,7 @@ pub async fn export_vault(app: tauri::AppHandle, state: State<'_, AppState>, pas
     .await
     .map_err(joined)?;
     let Some(picked) = picked else { return Ok(None) };
-    let path = picked.into_path().map_err(|_| AppError::Invalid("Pick a folder on this PC.".into()))?;
+    let path = picked.into_path().map_err(|_| AppError::Invalid("Pick a folder on this computer.".into()))?;
 
     let (payload, n) = crate::db::transfer::build(&state.conn(), master.as_ref())?;
     drop(master);
@@ -633,7 +636,7 @@ pub async fn import_vault(
     .await
     .map_err(joined)?;
     let Some(picked) = picked else { return Ok(None) };
-    let path = picked.into_path().map_err(|_| AppError::Invalid("Pick a file on this PC.".into()))?;
+    let path = picked.into_path().map_err(|_| AppError::Invalid("Pick a file on this computer.".into()))?;
     if std::fs::metadata(&path)?.len() > MAX_EXPORT {
         return Err(AppError::Invalid("That file is too large to be a See Bar export.".into()));
     }
@@ -647,7 +650,7 @@ pub async fn import_vault(
     let any_bound = keys::any_bound(&state.conn())?;
     let master = match session::master() {
         Some(m) => Some(m),
-        None if any_bound || crate::db::transfer::wants_binding(&payload) => match ensure_master(&app, &state).await {
+        None if any_bound || (ngc::SUPPORTED && crate::db::transfer::wants_binding(&payload)) => match ensure_master(&app, &state).await {
             Ok(m) => Some(m),
             // Cancelled: without the master key the bound keys here can't be
             // compared, and would arrive a second time.
@@ -786,6 +789,23 @@ pub fn open_billing(state: State<'_, AppState>, id: i64) -> AppResult<()> {
     browse(url.as_str())
 }
 
+#[cfg(not(windows))]
+fn browse(url: &str) -> AppResult<()> {
+    let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
+    let mut cmd = std::process::Command::new(opener);
+    crate::plans::outside(&mut cmd);
+    // Ours only: the browser picks its own.
+    cmd.env_remove("GDK_BACKEND");
+    let mut child = cmd
+        .arg(url)
+        .spawn()
+        .map_err(|_| AppError::Invalid("Your browser couldn't be opened.".into()))?;
+    // Collects its exit, so no zombie is left; it may stay as long as the browser.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+#[cfg(windows)]
 fn browse(url: &str) -> AppResult<()> {
     use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     use windows::core::{HSTRING, w};

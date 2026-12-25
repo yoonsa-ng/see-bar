@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>See Bar</vendor>
+  <vendor_url>https://github.com/yoonsa-ng/see-bar</vendor_url>
+  <!-- Asks for the person's own password (or fingerprint) every time. Never
+       auth_self_keep or yes: See Bar times its own unlocked sessions. -->
+  <action id="ng.yoonsa.seebar.unlock">
+    <description>Unlock your API keys in See Bar</description>
+    <message>See Bar needs to check that it's you before it uses your API keys.</message>
+    <icon_name>see-bar</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

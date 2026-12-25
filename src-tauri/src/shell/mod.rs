@@ -1,6 +1,8 @@
 //! The resident shell: docking, tray, show/hide/quit.
 
 pub mod dock;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod fit;
 pub mod tray;
 pub mod webview;
