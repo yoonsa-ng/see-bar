@@ -64,7 +64,8 @@ Open a key to find a link to its billing page, for when you need to top up. It o
 Set your AI apps up once, with one address and one key. API Relay sends each request to your first model. When that
 one's credits run out, See Bar moves to the next and tells you.
 
-<p align="center"><img src="docs/api-relay.png" alt="The API Relay page: a switch to turn it on, an ordered list of three models, a table of replies and spend per model over 7 days, and the address and key to copy" width="360"></p>
+<p align="center"><img src="docs/api-relay.png" alt="The API Relay page: a switch to turn it on, an ordered list of three models, a table of replies and spend per model over 7 days, network access turned on, and the addresses to copy for this PC, other PCs and Tailscale, with the key" width="360"></p>
+<p align="center"><sub>Example data, addresses included.</sub></p>
 
 1. Click **+ API Relay** above your keys (it is also in Settings).
 2. Add the models to use, in order, and turn it on.
