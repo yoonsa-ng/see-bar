@@ -3,7 +3,7 @@
 <h1 align="center">See Bar</h1>
 
 <p align="center"><b>Your AI usage and API keys, in a bar on the left edge of your screen.</b><br>
-For Windows 10 and 11.</p>
+For Windows 10 and 11, Mac (beta) and Linux (beta).</p>
 
 <p align="center"><i>Every time I needed an API key, I had forgotten where I saved it. I cursed. Many, many times.<br>
 Hence the name. (Korean speakers, say it out loud.)</i></p>
@@ -18,12 +18,14 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
 - **Shows what is left.** Each API key gets a row with its balance or limit and its use over the last 7 days.
 - **Shows your plan limits.** Claude (Pro / Max), Antigravity, Codex and GitHub Copilot rows show how much is used and
   when it resets. No key needed.
-- **Keeps your keys.** Keys are encrypted on your PC. Copying or revealing one asks for Windows Hello. It takes any
-  API key, not only AI ones: add a website and the row gets its logo.
+- **Keeps your keys.** Keys are encrypted on your computer. Copying or revealing one asks for Windows Hello, for Touch ID
+  or your password on a Mac, and for your password on Linux. It takes any API key, not only AI ones: add a website and
+  the row gets its logo.
 - **Gives your apps one address.** [API Relay](#api-relay-one-address-for-your-apps) sends each request to your first
   model, and moves to the next when its credits run out. Your other PCs can use it too.
 - **Stays out of the way.** It reserves its own strip, so maximized windows stop beside it. It can also fold into a thin
-  tab, or hide in the tray.
+  tab, or hide in the tray. A Mac doesn't let apps reserve a strip, so there it floats over your windows: fold it or hide
+  it when you need the room.
 - **Warns you.** Set a low-balance threshold per key: the row turns amber and you get one notification.
 
 ## What it can track
@@ -93,8 +95,10 @@ token counts and list prices.
 
 ## Your keys stay on your PC
 
-- Keys are encrypted with Windows DPAPI, tied to your Windows account. You can also bind a key to Windows Hello, so it
-  can't be decrypted without your face, fingerprint or PIN.
+- **On Windows**, keys are encrypted with Windows DPAPI, tied to your Windows account. You can also bind a key to Windows
+  Hello, so it can't be decrypted without your face, fingerprint or PIN.
+- **On a Mac or Linux**, keys are encrypted with a key kept in your Mac's Keychain or your desktop's keyring. There the
+  unlock prompt guards See Bar itself: other programs you run could ask the keyring too.
 - There is no account, no cloud and no telemetry. Each key is sent only to the provider it belongs to, to read its
   usage, or to answer your apps if you turn on API Relay. Keys under "Any other API" are never sent anywhere, unless
   you give API Relay an address for them.
@@ -103,25 +107,42 @@ token counts and list prices.
 - Once saved, a key never goes back to the interface unless you choose to reveal it.
 - To move to another PC, export an encrypted file protected by a passphrase.
 
-Your data is in `%LOCALAPPDATA%\ng.yoonsa.seebar`. Uninstalling keeps it unless you tick "Delete the application data".
+Your data is in `%LOCALAPPDATA%\ng.yoonsa.seebar`; on a Mac in `~/Library/Application Support/ng.yoonsa.seebar`, and on
+Linux in `~/.local/share/ng.yoonsa.seebar`. Uninstalling keeps it. On Windows you can tick "Delete the application data".
 
 ## Install
 
-Download the installer from [Releases](../../releases/latest) and run it. No admin rights needed. It isn't code-signed,
-so Windows SmartScreen asks once: **More info → Run anyway**.
+Download the file for your system from [Releases](../../releases/latest).
+
+**Windows:** run the installer. No admin rights needed. It isn't code-signed, so Windows SmartScreen asks once:
+**More info → Run anyway**.
+
+**Mac (beta, macOS 13.3 or newer, Apple silicon and Intel):** open the `.dmg` and drag See Bar to Applications. It isn't
+signed with an Apple developer account, so the first time macOS refuses to open it: go to **System Settings → Privacy &
+Security** and click **Open Anyway**. After an update, your Mac may ask again whether See Bar may use its own key in the
+Keychain. It has no Dock icon: look for the eye in the menu bar.
+
+**Linux (beta, 64-bit Intel/AMD):** take the `.deb` for Debian and Ubuntu, the `.rpm` for Fedora and openSUSE, or the
+`.AppImage` for others. It needs a keyring (GNOME Keyring or KWallet) and polkit, which most desktops have.
+
+- The AppImage can't bring its own unlock prompt. It asks for an administrator's password, to "run `/usr/bin/true` as
+  the super user". That program does nothing; it only proves it's you. The `.deb` and `.rpm` ask properly.
+- On GNOME, the tray icon needs the AppIndicator extension. Without it, start See Bar again to bring a hidden panel back.
+- On Sway and Hyprland the panel may float instead of reserving its strip.
 
 ## Build it yourself
 
 You need [Node.js](https://nodejs.org), [Rust](https://rustup.rs) and the
-[Tauri prerequisites](https://tauri.app/start/prerequisites/) for Windows.
+[Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system.
 
 ```powershell
 npm install
 npm run tauri dev -- -- --no-dock   # a floating window with hot reload
-npm run tauri build                 # the installer, in src-tauri/target/release/bundle/nsis
+npm run tauri build                 # the installer, in src-tauri/target/release/bundle
 cd src-tauri; cargo test            # the tests
 ```
 
+- GitHub tests and builds every push for all three systems ([build.yml](.github/workflows/build.yml)).
 - Use `--no-dock` while developing: the watcher kills the app on every Rust change, and a docked panel would keep
   resizing your desktop.
 - With Rust's GNU toolchain, build in a path without spaces, or set `CARGO_TARGET_DIR` to one.
