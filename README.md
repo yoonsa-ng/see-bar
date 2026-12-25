@@ -8,10 +8,10 @@ For Windows 10 and 11, Mac (beta) and Linux (beta).</p>
 <p align="center"><i>Every time I needed an API key, I had forgotten where I saved it. I cursed. Many, many times.<br>
 Hence the name. (Korean speakers, say it out loud.)</i></p>
 
-<p align="center"><a href="../../releases/latest"><b>Download</b></a></p>
+<p align="center"><a href="../../releases/latest"><b>Download</b></a> · Free, open source, no account</p>
 
-<p align="center"><img src="docs/panel.png" alt="The See Bar panel: Claude and Antigravity limits at the top, then API Relay, then a list of API keys with what is left and what was used in 7 days" width="360"></p>
-<p align="center"><sub>Example data. Every key shown is fake.</sub></p>
+<p align="center"><img src="docs/demo.gif" alt="A 24-second demo: See Bar opens beside a window, copies a key, shows what is left, moves API Relay to the next model when credits run out, and folds into a thin tab" width="900"></p>
+<p align="center"><sub>Example data. The window beside See Bar is drawn for the demo.</sub></p>
 
 ## What it does
 
@@ -29,6 +29,9 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
 - **Warns you.** Set a low-balance threshold per key: the row turns amber and you get one notification.
 
 ## What it can track
+
+<p align="center"><img src="docs/panel.png" alt="The See Bar panel: Claude and Antigravity limits at the top, then API Relay, then a list of API keys with what is left and what was used in 7 days" width="360"></p>
+<p align="center"><sub>Example data. Every key shown is fake.</sub></p>
 
 | Service | What you see | What it needs |
 | --- | --- | --- |
@@ -130,6 +133,14 @@ Keychain. It has no Dock icon: look for the eye in the menu bar.
   the super user". That program does nothing; it only proves it's you. The `.deb` and `.rpm` ask properly.
 - On GNOME, the tray icon needs the AppIndicator extension. Without it, start See Bar again to bring a hidden panel back.
 - On Sway and Hyprland the panel may float instead of reserving its strip.
+
+## Feedback
+
+Something broken, or a service missing? [Open an issue](../../issues/new/choose). Reports from people with Codex,
+OpenCode Go or MiniMax plans help most: I don't have those, so I couldn't try them on a real account. The Mac and Linux
+versions are new and need testers too.
+
+See Bar is built with [Claude Code](https://claude.com/claude-code). Found a security problem? See [SECURITY.md](SECURITY.md).
 
 ## Build it yourself
 

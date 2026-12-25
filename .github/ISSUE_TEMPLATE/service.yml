@@ -1,0 +1,21 @@
+name: Add a service
+description: An AI plan or API you want See Bar to track.
+labels: [enhancement]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Which service?
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: Where can its balance or usage be read?
+      description: A link to its billing or usage API, if you know one. Never paste a real API key.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Testing
+      options:
+        - label: I have an account and can test it

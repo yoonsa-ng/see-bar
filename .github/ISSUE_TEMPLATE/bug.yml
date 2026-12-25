@@ -1,0 +1,33 @@
+name: Something is broken
+description: See Bar did something wrong, or didn't do something it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Never paste a real API key here. Check pictures for keys too.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what See Bar did instead. A picture helps.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Your system
+      options: [Windows 11, Windows 10, Mac (Apple silicon), Mac (Intel), Linux]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: See Bar version
+      placeholder: 0.7.0
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: "Linux: which distribution and desktop?"
+      placeholder: Ubuntu 26.04, GNOME
