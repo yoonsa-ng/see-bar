@@ -41,12 +41,20 @@ grep -q "Width: 360$" smoke/window.txt || fail "not 360 wide"
 [ "$(workarea)" = "360, 0, 1560, 1080" ] || fail "no strip reserved: $(workarea)"
 
 # A maximized window stops beside it; a fullscreen one covers it.
-xterm -maximized -title beside & beside=$!
+xterm -maximized -T beside -e sleep 60 & beside=$!
 sleep 2
 x=$(xwininfo -name beside | awk '/Absolute upper-left X/ { print $NF }')
 [ "$x" -ge 360 ] || fail "a maximized window starts at $x, under the panel"
 import -window root smoke/panel.png
 kill $beside
+
+# Red all over: also where the panel stands.
+xterm -fullscreen -bg '#ff0000' -T full -e sleep 60 & full=$!
+sleep 3
+import -window root smoke/fullscreen.png
+color=$(convert smoke/fullscreen.png -format '%[hex:u.p{200,700}]' info:)
+[ "${color:0:6}" = FF0000 ] || fail "a fullscreen app is covered ($color)"
+kill $full
 
 [ -S "$data/claude-plan.sock" ] || fail "not listening for Claude Code"
 [ "$(stat -c %a "$data")" = 700 ] || fail "others can read the vault folder"

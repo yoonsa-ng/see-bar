@@ -150,9 +150,10 @@ pub fn apply(d: &mut Dock, force: bool) {
         s.on_top.replace(on_top)
     });
     if before != Some(on_top) {
-        // Without "below", a dock covers other windows even when it isn't
-        // meant to stay on top.
-        w.set_keep_above(on_top);
+        // A dock is above other windows as it is, and below fullscreen apps.
+        // "Above" would lift it over those too (seen on Xfce), so only
+        // "below" is ever asked for.
+        w.set_keep_above(false);
         w.set_keep_below(!on_top);
     }
     REGISTERED.store(true, Ordering::SeqCst);
@@ -191,7 +192,7 @@ pub fn reservation_holds(d: &Dock) -> bool {
         && STRIP.with_borrow(|s| s.strut == p.strut)
 }
 
-/// The window manager puts fullscreen apps above docks, "keep above" included.
+/// The window manager puts fullscreen apps above docks; see `apply`.
 pub fn fullscreen_in_front() -> bool {
     false
 }

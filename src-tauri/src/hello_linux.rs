@@ -23,6 +23,7 @@ enum Outcome {
     Cancelled,
     /// The desktop has nothing running that can show the prompt.
     NoAgent,
+    /// Also a cancel, from prompts that don't say it was one.
     Refused,
     NoPolkit,
     NoPkexec,
@@ -37,7 +38,7 @@ impl Outcome {
             Self::NoAgent => {
                 "Nothing on this desktop can ask for your password. Start a polkit authentication agent, then try again.".into()
             }
-            Self::Refused => "You couldn't be verified. Check your password and try again.".into(),
+            Self::Refused => "It wasn't confirmed that it's you, so See Bar stays locked.".into(),
             Self::NoPolkit => "See Bar needs polkit to check that it's you. Install polkit, then try again.".into(),
             Self::NoPkexec => {
                 "See Bar needs pkexec to check that it's you. Install pkexec, or use the .deb or .rpm version of See Bar.".into()

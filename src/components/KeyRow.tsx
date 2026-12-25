@@ -244,10 +244,14 @@ export function KeyRow({ row, expanded, unlocked, copy, onCopy, refreshing, onRe
                 </dd>
               </>
             )}
-            <dt>Protection</dt>
-            <dd>
-              {isWindows && <HelloSwitch row={row} onChanged={onChanged} />}
-            </dd>
+            {isWindows && (
+              <>
+                <dt>Protection</dt>
+                <dd>
+                  <HelloSwitch row={row} onChanged={onChanged} />
+                </dd>
+              </>
+            )}
             {usesAdminKey(row.providerId) ? (
               <AdminKey row={row} onChanged={onChanged} />
             ) : null}
