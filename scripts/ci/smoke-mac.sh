@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs the built Mac app on GitHub's machine with made-up keys: does it start,
-# open its vault, and stand at the left edge? Never run this on a Mac in use:
+# Runs the built Mac app on GitHub's machine: does it start, open its
+# vault, and stand at the left edge? Never run this on a Mac in use:
 # it writes to the real vault folder and Keychain.
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "Only for GitHub's machines."; exit 1; }
@@ -13,12 +13,18 @@ codesign --verify --deep --strict "$app"
 lipo -archs "$app/Contents/MacOS/see-bar" | tee smoke/archs.txt
 grep -q arm64 smoke/archs.txt && grep -q x86_64 smoke/archs.txt
 
-# A made-up vault key any program may read, so no Keychain question waits for a person.
-security add-generic-password -A -s ng.yoonsa.seebar -a "vault key" -X "$(openssl rand -hex 32)"
-(cd src-tauri && cargo run --locked --example seed_fake_keys)
-if grep -aq "FAKE-TEST" "$data/vault.db"; then echo "A key is readable in the vault file"; exit 1; fi
+# Made-up keys in a vault of their own: sealed with a key the Keychain keeps,
+# and opened again by the same program (another one would have to ask a person).
+(
+  export SEE_BAR_DATA_DIR="$PWD/smoke-vault"
+  cd src-tauri
+  cargo run --locked --example seed_fake_keys
+  cargo run --locked --example seed_fake_keys -- --clear
+  cargo run --locked --example seed_fake_keys
+)
+if grep -aq "FAKE-TEST" smoke-vault/vault.db; then echo "A key is readable in the vault file"; exit 1; fi
 
-# Nowhere to go: the made-up keys aren't sent to anyone.
+# The real app, with an empty vault and no way out.
 export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9
 "$app/Contents/MacOS/see-bar" > smoke/app.log 2>&1 &
 pid=$!

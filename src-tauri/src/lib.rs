@@ -3,6 +3,8 @@ pub mod claude_plan;
 mod clipboard;
 mod commands;
 pub mod db;
+#[cfg(debug_assertions)]
+pub mod dev_seed;
 pub mod error;
 mod gateway;
 #[cfg_attr(target_os = "macos", path = "hello_mac.rs")]

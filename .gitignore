@@ -31,3 +31,5 @@ src-tauri/.cargo/
 *.db-*
 *.seebar
 .env*
+smoke/
+smoke-vault/
