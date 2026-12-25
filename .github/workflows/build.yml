@@ -29,7 +29,7 @@ jobs:
       matrix:
         include:
           - name: Mac
-            os: macos-26
+            os: macos-15-intel
             args: --target universal-apple-darwin
             files: |
               src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
