@@ -3603,6 +3603,7 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-future",
+ "x11",
  "zbus 5.19.0",
  "zeroize",
 ]

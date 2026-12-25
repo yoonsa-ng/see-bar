@@ -83,6 +83,8 @@ objc2-local-authentication = { version = "0.3", default-features = false, featur
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 gdkx11 = "0.19"
+# Only for its "xlib" feature, which links libX11.
+x11 = { version = "2", features = ["xlib"] }
 # polkit ("is it you?") and the screen lock and sleep signals.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 futures-util = { version = "0.3", default-features = false }
