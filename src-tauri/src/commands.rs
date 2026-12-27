@@ -33,6 +33,7 @@ pub fn list_providers() -> Vec<ProviderInfo> {
             provider: p.clone(),
             tracked: crate::providers::supports(p.id),
             chat: p.id == catalog::CUSTOM || catalog::chat_base(p.id).is_some(),
+            key_url: catalog::key_url(p.id),
         })
         .collect()
 }
@@ -46,6 +47,7 @@ pub struct ProviderInfo {
     tracked: bool,
     /// Its keys can answer through API Relay.
     chat: bool,
+    key_url: Option<&'static str>,
 }
 
 #[tauri::command]
@@ -787,6 +789,13 @@ pub fn open_billing(state: State<'_, AppState>, id: i64) -> AppResult<()> {
     // `website` lets only http and https through, so no program can be started.
     let url = page.and_then(|p| crate::logo::website(&p)).ok_or_else(|| AppError::Invalid("This key has no website yet.".into()))?;
     browse(url.as_str())
+}
+
+/// Opens the page where the user gets a key for this provider. The panel only
+/// names the provider; the address is the catalog's.
+#[tauri::command]
+pub fn open_key_page(provider_id: String) -> AppResult<()> {
+    browse(catalog::key_url(&provider_id).ok_or_else(|| AppError::Invalid("This service has no key page.".into()))?)
 }
 
 #[cfg(not(windows))]

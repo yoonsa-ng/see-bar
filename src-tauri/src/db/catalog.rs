@@ -101,6 +101,33 @@ pub fn billing_url(id: &str) -> Option<&'static str> {
     })
 }
 
+/// Where the user gets a key, or the plan it belongs to. Opened in their own browser.
+pub fn key_url(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "aimlapi" => "https://aimlapi.com/app/keys",
+        "openrouter" => "https://openrouter.ai/settings/keys",
+        "deepseek" => "https://platform.deepseek.com/api_keys",
+        "openai" => "https://platform.openai.com/api-keys",
+        "anthropic" => "https://platform.claude.com/settings/keys",
+        "xai" => "https://console.x.ai/team/default/api-keys",
+        "elevenlabs" => "https://elevenlabs.io/app/api/api-keys",
+        "cloudflare" => "https://dash.cloudflare.com/?to=/:account/settings/profile/api-tokens",
+        // Shows the plans, and the keys once signed in.
+        "opencode-go" => "https://opencode.ai/console/go",
+        "minimax" => "https://platform.minimax.io/console/plan",
+        // Its docs name no key page: the dashboard.
+        "meta" => "https://dev.meta.ai/",
+        "google" => "https://aistudio.google.com/api-keys",
+        "mistral" => "https://admin.mistral.ai/organization/api-keys",
+        "groq" => "https://console.groq.com/keys",
+        "together" => "https://api.together.ai/settings/projects/~current/api-keys",
+        "fireworks" => "https://app.fireworks.ai/settings/users/api-keys",
+        "perplexity" => "https://console.perplexity.ai/project/keys",
+        "cohere" => "https://dashboard.cohere.com/api-keys",
+        _ => return None,
+    })
+}
+
 pub fn sync(conn: &Connection) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare(
         "INSERT INTO providers (id, display_name, class, base_url, needs_admin_key, catalog_order)
@@ -123,11 +150,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_provider_has_a_billing_page() {
-        for p in CATALOG.iter().filter(|p| p.id != CUSTOM) {
-            let url = billing_url(p.id).unwrap_or_else(|| panic!("{} has none", p.id));
-            assert!(crate::logo::website(url).is_some_and(|u| u.scheme() == "https"), "{url}");
+    fn every_provider_has_a_billing_and_a_key_page() {
+        for page in [billing_url, key_url] {
+            for p in CATALOG.iter().filter(|p| p.id != CUSTOM) {
+                let url = page(p.id).unwrap_or_else(|| panic!("{} has none", p.id));
+                assert!(crate::logo::website(url).is_some_and(|u| u.scheme() == "https"), "{url}");
+            }
+            assert!(page(CUSTOM).is_none());
         }
-        assert!(billing_url(CUSTOM).is_none());
     }
 }

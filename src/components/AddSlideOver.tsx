@@ -97,6 +97,11 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
     setCheckError(null);
   }
 
+  function openKeyPage(id: string) {
+    setError(null);
+    ipc.openKeyPage(id).catch((e) => setError(errorText(e)));
+  }
+
   async function save(e: React.FormEvent | null, skipCheck = false) {
     e?.preventDefault();
     if (!provider) return;
@@ -222,6 +227,11 @@ export function AddSlideOver({ providers, onClose, onAdded }: Props) {
           )}
 
           {keyHint[provider.id] && <p className="hint">{keyHint[provider.id]}</p>}
+          {provider.keyUrl && (
+            <button type="button" className="link top-up" onClick={() => openKeyPage(provider.id)} title="Opens in your browser">
+              {provider.class === "P" ? "Get a plan or key" : "Get a key"} at {new URL(provider.keyUrl).host} ↗
+            </button>
+          )}
 
           <label>
             API key

@@ -186,6 +186,7 @@ pub fn run() {
             commands::claude_plan_disconnect,
             commands::claude_plan_show,
             commands::open_billing,
+            commands::open_key_page,
             commands::local_api,
             commands::local_api_set,
             commands::local_api_order,

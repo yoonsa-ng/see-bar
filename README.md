@@ -49,7 +49,8 @@ Hence the name. (Korean speakers, say it out loud.)</i></p>
 | Gemini, Mistral, Groq, Together, Fireworks, Perplexity, Cohere, Meta | A balance you type in | Nothing: they have no billing API for keys |
 | Any other API | Its website's logo, and a balance if you type one in | The key; the website is optional |
 
-Open a key to find a link to its billing page, for when you need to top up. It opens in your own browser.
+Adding a key? Its page links to where you get one. Open a saved key to find a link to its billing page, for when you need
+to top up. Links open in your own browser.
 
 **How the plan rows work**
 

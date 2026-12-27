@@ -14,6 +14,8 @@ export interface Provider {
   tracked: boolean;
   /** Its keys can answer through API Relay. */
   chat: boolean;
+  /** Where to get a key. Shown only: `openKeyPage` opens it. */
+  keyUrl: string | null;
 }
 
 export type LeftKind = "balance" | "limit" | "none" | "budget";
@@ -195,6 +197,8 @@ export const ipc = {
   claudePlanShow: (shown: boolean) => invoke<ClaudePlanState>("claude_plan_show", { shown }),
   /** Opens the provider's billing page (or another API's website) in the browser. */
   openBilling: (id: number) => invoke<void>("open_billing", { id }),
+  /** Opens the page where you get a key for this provider, in the browser. */
+  openKeyPage: (providerId: string) => invoke<void>("open_key_page", { providerId }),
   openClaudeUsage: () => invoke<void>("open_claude_usage"),
   planRow: (tool: PlanTool) => invoke<PlanRowState>("plan_row", { tool }),
   /** Adds a tool's row and checks it at once, or removes it. */

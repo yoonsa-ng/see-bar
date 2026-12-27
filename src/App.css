@@ -219,6 +219,7 @@ input[type="range"] { padding: 0; border: 0; background: none; accent-color: var
 .revealed { display: flex; align-items: baseline; gap: 0.6rem; min-width: 0; }
 .revealed-key { color: var(--text); user-select: text; }
 .top-up { color: var(--accent); }
+.form > .top-up { align-self: flex-start; font-size: 0.82rem; }
 .top-up:hover { text-decoration: underline; }
 .small-link { color: var(--accent); font-size: 0.78rem; flex: none; }
 
