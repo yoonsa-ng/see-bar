@@ -97,6 +97,54 @@ pub fn newest(files: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
         .map(|(_, p)| p)
 }
 
+/// `file` inside the Store app of this package family. Its folder is named
+/// after the version, so Windows is asked where it is each time.
+#[cfg(windows)]
+pub fn in_store_app(family: &str, file: &str) -> Option<PathBuf> {
+    if dev_dir().is_some() {
+        return None;
+    }
+    newest(store_folders(family).into_iter().map(|d| d.join(file)))
+}
+
+/// Where the installed packages of this family are, for this user.
+#[cfg(windows)]
+fn store_folders(family: &str) -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
+    use windows::core::{HSTRING, PCWSTR, PWSTR};
+
+    let family = HSTRING::from(family);
+    let (mut count, mut chars) = (0u32, 0u32);
+    // The first call says how much room the names need; 0 names means not installed.
+    let _ = unsafe { GetPackagesByPackageFamily(&family, &mut count, None, &mut chars, None) };
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut names = vec![PWSTR::null(); count as usize];
+    let mut text = vec![0u16; chars as usize];
+    let got = unsafe {
+        GetPackagesByPackageFamily(&family, &mut count, Some(names.as_mut_ptr()), &mut chars, Some(PWSTR(text.as_mut_ptr())))
+    };
+    if got != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    names
+        .into_iter()
+        .take(count as usize)
+        .filter_map(|name| {
+            let name = PCWSTR(name.0);
+            let mut len = 0u32;
+            let _ = unsafe { GetPackagePathByFullName(name, &mut len, None) };
+            let mut path = vec![0u16; len as usize];
+            let got = unsafe { GetPackagePathByFullName(name, &mut len, Some(PWSTR(path.as_mut_ptr()))) };
+            // The length counts the closing zero.
+            (got == ERROR_SUCCESS && len > 1).then(|| std::ffi::OsString::from_wide(&path[..len as usize - 1]).into())
+        })
+        .collect()
+}
+
 // ---- Running ----------------------------------------------------------------
 
 /// Everything the program starts ends with this value: npm shims run the real

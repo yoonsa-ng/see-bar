@@ -1,6 +1,6 @@
 [package]
 name = "see-bar"
-version = "0.7.1"
+version = "0.7.1-2"
 description = "See Bar: a docked sidebar that vaults AI API keys and tracks their usage"
 license = "GPL-3.0-only"
 publish = false
@@ -112,6 +112,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
+    "Win32_Storage_Packaging_Appx",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

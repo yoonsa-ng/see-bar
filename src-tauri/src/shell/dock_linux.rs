@@ -176,6 +176,11 @@ pub fn remove(raw: isize) {
     }
 }
 
+/// Only a question on Windows, where the shell may be another than Explorer.
+pub fn explorer_reports() -> bool {
+    true
+}
+
 /// Whether window and strut are as `apply` would leave them. Not whether the
 /// window manager honours them: asking again wouldn't change its mind.
 pub fn reservation_holds(d: &Dock) -> bool {

@@ -210,6 +210,11 @@ pub fn post_reapply(raw: isize, force: bool) {
     }
 }
 
+/// Only a question on Windows, where the shell may be another than Explorer.
+pub fn explorer_reports() -> bool {
+    true
+}
+
 /// The window is where and how it should be.
 pub fn reservation_holds(d: &Dock) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return true };

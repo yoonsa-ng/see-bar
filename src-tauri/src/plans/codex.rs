@@ -10,12 +10,13 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// PATH first (npm, winget), the standalone installer's folder, then the copy
-/// the Codex desktop app keeps.
+/// PATH first (npm, winget), the standalone installer's folder, a copy the
+/// desktop app kept for itself, then the one inside the Store app.
 #[cfg(windows)]
 pub fn find() -> Option<PathBuf> {
     cli::find("codex", &[cli::env_dir("LOCALAPPDATA", r"Programs\OpenAI\Codex\bin"), cli::env_dir("APPDATA", "npm")])
         .or_else(|| cli::newest_in(cli::env_dir("LOCALAPPDATA", r"OpenAI\Codex\bin"), "codex.exe"))
+        .or_else(|| cli::in_store_app("OpenAI.Codex_2p2nqsd0c76g0", r"app\resources\codex.exe"))
 }
 
 #[cfg(not(windows))]

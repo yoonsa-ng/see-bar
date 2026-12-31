@@ -6,11 +6,11 @@
 //! subclass never takes the `DOCK` lock: it only posts `WM_APP_REAPPLY` to
 //! itself, so `apply` can never be re-entered while it holds the lock.
 //!
-//! Shell replacements such as WinRust don't take AppBars. There the panel
-//! fits itself between the edges their bar keeps free, and doesn't raise itself
-//! again, so the bar and its menus stay over it. Nobody reports fullscreen
-//! apps there either, so the watchdog looks for them. `fit` keeps maximized
-//! windows beside the panel.
+//! Shell replacements don't all take AppBars: WinRust does after 0.9.0. Where
+//! they don't, the panel fits itself between the edges their bar keeps free, and
+//! `fit` keeps maximized windows beside it. Either way it doesn't raise itself
+//! again there, so the bar and its menus stay over it, and the watchdog looks for
+//! fullscreen apps, which only Explorer reports.
 //!
 //! Mac and Linux place the panel their own way: `dock_mac` and `dock_linux`.
 
@@ -248,6 +248,12 @@ pub fn check() {
         }
         if win::reservation_holds(d) {
             MISSED.store(0, Ordering::SeqCst);
+            if !win::explorer_reports() {
+                let now = win::fullscreen_in_front();
+                if FULLSCREEN.swap(now, Ordering::SeqCst) != now {
+                    win::apply(d, false);
+                }
+            }
         } else {
             if REGISTERED.load(Ordering::SeqCst) {
                 if !(MISSED.fetch_add(1, Ordering::SeqCst) + 1).is_power_of_two() {
@@ -332,7 +338,7 @@ mod win {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
-        GetWindowRect, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed,
+        GetWindowRect, GetWindowThreadProcessId, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, IsZoomed,
         PBT_APMSUSPEND, PostMessageW, RegisterWindowMessageW, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WM_ACTIVATE, WM_APP, WM_DISPLAYCHANGE,
         WM_DPICHANGED, WM_POWERBROADCAST, WM_WINDOWPOSCHANGED, WM_WTSSESSION_CHANGE, WS_CAPTION,
@@ -426,6 +432,29 @@ mod win {
         unsafe { FindWindowW(w!("topbar"), None).is_ok_and(|b| IsWindowVisible(b).as_bool()) }
     }
 
+    /// AppBars are Explorer's, which also tells them about fullscreen apps.
+    /// WinRust takes them under the same window name and says nothing of those.
+    pub fn explorer_reports() -> bool {
+        unsafe {
+            let Ok(bar) = FindWindowW(w!("topbar"), None) else { return true };
+            let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), None) else { return false };
+            let pid = |h| {
+                let mut pid = 0;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                pid
+            };
+            pid(bar) != pid(tray)
+        }
+    }
+
+    /// Whether the shell takes the panel as an AppBar, or has it already. A
+    /// shell that knows the window turns down a second ABM_NEW, and WinRust
+    /// says "TaskbarCreated" without having forgotten it; ABM_SETPOS tells
+    /// that from a shell without AppBars, which answers 0 to everything.
+    pub fn register(abd: &mut APPBARDATA) -> bool {
+        unsafe { SHAppBarMessage(ABM_NEW, abd) != 0 || SHAppBarMessage(ABM_SETPOS, abd) != 0 }
+    }
+
     /// A fullscreen app is in front on the panel's monitor. Overlays such as
     /// screenshot tools (tool windows) don't count.
     pub fn fullscreen_in_front() -> bool {
@@ -464,8 +493,8 @@ mod win {
             s.topmost = is_topmost(h);
             (s.panel, s.monitor, s.work, s.dpi) = (tuple(r), mon, work, (scale * 96.0).round() as u32);
         }
-        // As an AppBar, the shell tells us about fullscreen apps itself.
-        s.fullscreen = !s.registered && fullscreen_in_front();
+        // To an AppBar, Explorer tells about fullscreen apps itself.
+        s.fullscreen = !(s.registered && explorer_reports()) && fullscreen_in_front();
         s
     }
 
@@ -509,7 +538,8 @@ mod win {
         unsafe {
             if !REGISTERED.load(Ordering::SeqCst) {
                 let mut abd = appbar(d.hwnd);
-                if SHAppBarMessage(ABM_NEW, &mut abd) != 0 {
+                abd.rc = rc;
+                if register(&mut abd) {
                     REGISTERED.store(true, Ordering::SeqCst);
                 }
                 d.last_reserved = None;
@@ -542,9 +572,9 @@ mod win {
             if registered {
                 fit::set(None);
             }
-            // Without AppBars the watchdog comes by every 2 s: raising the
-            // panel each time would cover the shell's own menus.
-            let keep_order = !registered && on_top && is_topmost(h);
+            // Beside a shell other than Explorer, raising the panel each time
+            // would cover that shell's own menus.
+            let keep_order = !(registered && explorer_reports()) && on_top && is_topmost(h);
             let flags = if keep_order { STAY | SWP_NOZORDER } else { STAY };
             let _ = SetWindowPos(h, Some(z), rc.left, rc.top, window_px, rc.bottom - rc.top, flags);
         }
@@ -700,6 +730,68 @@ mod tests {
         assert!(needs_check(Some(&a), &a, 0, 29), "once a minute regardless");
         let hidden = Scene::default();
         assert!(!needs_check(Some(&hidden), &hidden, 3, 29), "nothing to do while hidden");
+    }
+
+    /// On a hidden desktop, stand-ins for a shell without AppBars, for WinRust
+    /// (its bar owns the taskbar's window name) and for Explorer.
+    #[cfg(windows)]
+    #[test]
+    fn registers_with_each_kind_of_shell() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+        use windows::Win32::UI::Shell::{ABM_NEW, ABM_REMOVE, ABM_SETPOS, APPBARDATA};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::{PCWSTR, w};
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn CreateDesktopW(name: PCWSTR, a: *const u8, b: *const u8, flags: u32, access: u32, sa: *const u8) -> isize;
+            fn SetThreadDesktop(desk: isize) -> i32;
+        }
+        static TAKES: AtomicBool = AtomicBool::new(false);
+        static KNOWN: AtomicBool = AtomicBool::new(false);
+        static ASKED: AtomicU32 = AtomicU32::new(0);
+        // Answers as WinRust's bar does: a known window can't register again.
+        unsafe extern "system" fn tray(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            if m != WM_COPYDATA {
+                return unsafe { DefWindowProcW(h, m, wp, lp) };
+            }
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            let asked = unsafe {
+                let c = &*(lp.0 as *const COPYDATASTRUCT);
+                (c.lpData as *const u8).add(0x28).cast::<u32>().read_unaligned()
+            };
+            let yes = TAKES.load(Ordering::SeqCst)
+                && match asked {
+                    ABM_NEW => !KNOWN.swap(true, Ordering::SeqCst),
+                    ABM_SETPOS => KNOWN.load(Ordering::SeqCst),
+                    ABM_REMOVE => KNOWN.swap(false, Ordering::SeqCst),
+                    _ => false,
+                };
+            LRESULT(yes as isize)
+        }
+
+        std::thread::spawn(|| unsafe {
+            let desk = CreateDesktopW(w!("see-bar-test"), std::ptr::null(), std::ptr::null(), 0, 0x1000_0000, std::ptr::null());
+            assert!(desk != 0 && SetThreadDesktop(desk) != 0, "no hidden desktop");
+            let window = |class: PCWSTR, f: WNDPROC| {
+                RegisterClassW(&WNDCLASSW { lpfnWndProc: f, lpszClassName: class, ..Default::default() });
+                CreateWindowExW(WINDOW_EX_STYLE(0), class, None, WS_POPUP, 0, 0, 9, 9, None, None, None, None).unwrap()
+            };
+            window(w!("Shell_TrayWnd"), Some(tray));
+            assert!(win::explorer_reports(), "no WinRust bar: Explorer");
+            window(w!("topbar"), Some(tray));
+            assert!(!win::explorer_reports(), "WinRust answers for the taskbar");
+
+            let mut abd = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: window(w!("panel"), Some(tray)), ..Default::default() };
+            assert!(!win::register(&mut abd), "a shell without AppBars");
+            assert_eq!(ASKED.load(Ordering::SeqCst), 2, "the stand-in was asked, not the real shell");
+            TAKES.store(true, Ordering::SeqCst);
+            assert!(win::register(&mut abd), "a shell with them");
+            assert!(win::register(&mut abd), "asked again after TaskbarCreated: still registered");
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
